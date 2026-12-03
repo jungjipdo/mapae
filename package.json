@@ -1,0 +1,21 @@
+{
+  "name": "mapae-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mapae — Give your agent a mapae, not your wallet. Task-scoped AI assistant payment mandates on HSK Chain × HSP × Chainlink CCIP.",
+  "scripts": {
+    "test:contracts": "cd contracts && forge test -vv",
+    "test:worker": "pnpm --filter @mapae/worker test",
+    "test:mcp": "pnpm --filter mapae-mcp test",
+    "test": "pnpm test:contracts && pnpm test:worker && pnpm test:mcp",
+    "typecheck": "pnpm --filter @mapae/shared typecheck && pnpm --filter @mapae/worker typecheck && pnpm --filter @mapae/web typecheck",
+    "dev:web": "pnpm --filter @mapae/web dev",
+    "build:web": "pnpm --filter @mapae/web build",
+    "preview:web": "pnpm --filter @mapae/web preview",
+    "preview:prototype": "python3 -m http.server 4173 --bind 127.0.0.1 --directory apps/prototype",
+    "dev:worker": "pnpm --filter @mapae/worker dev",
+    "verify:anvil": "./contracts/script/verify-anvil-live.sh",
+    "verify:live": "node scripts/verify-live.mjs https://mapae.web-three.net",
+    "verify:browser": "node scripts/verify-browser-e2e.mjs https://mapae.web-three.net"
+  }
+}

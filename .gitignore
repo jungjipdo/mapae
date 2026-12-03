@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.wrangler/
+.env
+.env.local
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+*.log
+.DS_Store
+apps/prototype/.render-out/
+apps/prototype/
+apps/web/qa-shots/
+docs/MORNING_SUBMISSION_KIT.md
+docs/dashboard-design/
+*.tsbuildinfo
+.claude/
