@@ -1,19 +1,20 @@
 # Mapae — End-to-End Verification & Multi-Model Audit Evidence
 
 > **Project**: Mapae (`HSK Chain Horizon Hackathon · Seoul — Track 2: Agent Payments & A2A Settlement`)
-> **Verified Timestamp**: `2026-12-03 10:18 KST` (`2026-12-03T01:18:00Z`)
+> **Verified Timestamp**: `2026-12-03 10:49 KST` (`2026-12-03T01:49:00Z`)
 > **Live Production URL**: https://mapae.web-three.net
-> **Final Cloudflare Workers Version ID**: `91a9b67c-442d-4e5a-9c7d-3217125b5564`
+> **Final Cloudflare Workers Version ID**: `0b4ed509-f21e-4af5-9efb-85ee7fe2a0ee`
 
 ---
 
-## 1. Environment & Scope Transparency
+## 1. Environment & Live Verified On-Chain Contracts
 
 | Layer | Runtime Status | Evidence |
 |---|---|---|
-| **Cloudflare Workers Production** | **LIVE (`HSP_MODE=SANDBOX`)** — Real `viem` EIP-712 signing, per-workspace Durable Object (`MapaeSignerDO`) persistence, HttpOnly `mapae_owner` vs `?ws=` auth separation, Streamable HTTP MCP (`/mcp`), HTTP 402 Paid API (`/merchants/reviewpulse/:sku`), PWA + Service Worker (`/sw.js`) | `https://mapae.web-three.net` · Version `91a9b67c-442d-4e5a-9c7d-3217125b5564` (startup `22 ms`, 23 static PWA assets) |
-| **Smart Contracts (`MapaeRegistry.sol`, `MapaeMirror.sol`)** | **Verified on Foundry + Local Anvil (`chainId 133`)** — Full signed EVM lifecycle, exact custom error selectors, CCIP cross-chain mirror revocation | `contracts/anvil-verification-report.json` (`7/7 PASS`) + Foundry `forge test -vv` (`7/7 PASS`) |
-| **HSK Chain Blockscout & HSP QA LIVE Activation** | **1-Command Ready (Optional Morning Activation)** — Pre-flight checks verify HSK + Mirror RPC `chainId`, CCIP Router bytecode, and deployer gas BEFORE first broadcast | `./scripts/deploy-onchain.sh testnet` or `mainnet` (see `docs/MORNING_SUBMISSION_KIT.md`) |
+| **Cloudflare Workers Production** | **LIVE (`HSP_MODE=SANDBOX`)** — Real `viem` EIP-712 signing, per-workspace Durable Object (`MapaeSignerDO`) persistence, HttpOnly `mapae_owner` vs `?ws=` auth separation, Streamable HTTP MCP (`/mcp`), HTTP 402 Paid API, PWA (`/sw.js`), wired to both live verified contract addresses | `https://mapae.web-three.net` · Version `0b4ed509-f21e-4af5-9efb-85ee7fe2a0ee` (startup `4 ms`, 23 static PWA assets) |
+| **`MapaeRegistry.sol` (HashKey Chain Testnet `133`)** | **LIVE DEPLOYED & BLOCKSCOUT VERIFIED (`Pass - Verified`)** + live `issue()` and `consume()` txs confirmed | [`0x802e24b4663e25D3d8F00b5E76b577EDEDCE0318`](https://testnet-explorer.hskchain.net/address/0x802e24b4663e25d3d8f00b5e76b577ededce0318) · Deploy `0xcc6546165c406964bd8880be5afb28d19a062e36c3c24d4e53ca3c3699d09cf8` · `issue` `0x0ba71ae56251cf7df62235bf72a934a9e5c27c46c83d4576cd0b85677cf84a7d` · `consume` `0x1e2b4e6ca6fe04b7570d54295debd396a52fbbe6344e1414570dd2031c1e194b` |
+| **`MapaeMirror.sol` (Ethereum Sepolia `11155111`)** | **LIVE DEPLOYED & BLOCKSCOUT VERIFIED (`Pass - Verified`)** + `allowedSourceChains(4356164186791070119)=true`, `allowedSourceRegistries=0x802e…0318`, `supportsInterface(0x85572ffb)=true` | [`0xC878F6ea160433129f6733AFD50F6fE3E1f43d3a`](https://eth-sepolia.blockscout.com/address/0xc878f6ea160433129f6733afd50f6fe3e1f43d3a) · Deploy `0x275af8cfdc5597e4dd2387b79e73c48611a1f696cfd0a1e21630de1ae1527833` · Wiring `0xf430bac19840f534a214e634f8c84be769fb8d73c03123067c428b198df58219` |
+| **Foundry + Local Anvil (`chainId 133`)** | **Verified** — Full signed EVM lifecycle, exact custom error selectors, CCIP cross-chain mirror revocation | `contracts/anvil-verification-report.json` (`7/7 PASS`) + Foundry `forge test -vv` (`7/7 PASS`) |
 
 ---
 

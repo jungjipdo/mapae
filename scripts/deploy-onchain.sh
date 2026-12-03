@@ -144,6 +144,7 @@ if [[ "$DEPLOY_MIRROR" -eq 1 ]]; then
   rm -f "$ROOT_DIR/contracts/broadcast/DeployMirror.s.sol/${MIRROR_CHAIN_ID}/run-latest.json"
   MAPAE_REGISTRY_ADDRESS="$REGISTRY_ADDR" forge script script/DeployMirror.s.sol:DeployMirror \
     --rpc-url "$MIRROR_RPC" \
+    --gas-estimate-multiplier 800 \
     --broadcast
   MIRROR_BROADCAST="$ROOT_DIR/contracts/broadcast/DeployMirror.s.sol/${MIRROR_CHAIN_ID}/run-latest.json"
   MIRROR_ADDR="$(node -e "const j=require('$MIRROR_BROADCAST'); console.log(j.transactions.find(t=>t.contractName==='MapaeMirror').contractAddress)")"

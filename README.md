@@ -30,7 +30,14 @@
 | **Plugin Manifest & OpenAPI 3.1** | https://mapae.web-three.net/plugin/manifest.json | Machine-readable manifest + [OpenAPI 3.1 Spec](https://mapae.web-three.net/plugin/openapi.json) + [Well-Known](https://mapae.web-three.net/.well-known/ai-plugin.json) |
 | **Browser Checkout Merchant** | https://mapae.web-three.net/merchants/homecraft/checkout | `"Pay with Mapae"` checkout for browser agents |
 
-> **Runtime Transparency**: The hosted Cloudflare Workers deployment runs in `HSP_MODE=SANDBOX` with **real `viem` EIP-712 cryptographic signing**, **per-visitor isolated Durable Objects (`MapaeSignerDO`)**, **HttpOnly `mapae_owner` cookie separation**, and **live HTTP 402 + MCP endpoints**. Smart contracts are verified via Foundry (`7/7`) and Local Anvil `chainId 133` signed transactions (`7/7`), and deploy to HashKey Chain Testnet (`133`) / Mainnet (`177`) in one command via [`scripts/deploy-onchain.sh`](./scripts/deploy-onchain.sh).
+## Verified On-Chain Smart Contracts (Live Testnet)
+
+| Contract | Network | Address (Blockscout Verified) | Live Verification Transactions |
+|---|---|---|---|
+| **`MapaeRegistry.sol`** | **HashKey Chain Testnet (`133`)** | [`0x802e24b4663e25D3d8F00b5E76b577EDEDCE0318`](https://testnet-explorer.hskchain.net/address/0x802e24b4663e25d3d8f00b5e76b577ededce0318) | [Deploy](https://testnet-explorer.hskchain.net/tx/0xcc6546165c406964bd8880be5afb28d19a062e36c3c24d4e53ca3c3699d09cf8) · [`issue()`](https://testnet-explorer.hskchain.net/tx/0x0ba71ae56251cf7df62235bf72a934a9e5c27c46c83d4576cd0b85677cf84a7d) · [`consume()`](https://testnet-explorer.hskchain.net/tx/0x1e2b4e6ca6fe04b7570d54295debd396a52fbbe6344e1414570dd2031c1e194b) |
+| **`MapaeMirror.sol`** | **Ethereum Sepolia (`11155111`)** | [`0xC878F6ea160433129f6733AFD50F6fE3E1f43d3a`](https://eth-sepolia.blockscout.com/address/0xc878f6ea160433129f6733afd50f6fe3e1f43d3a) | [Deploy](https://eth-sepolia.blockscout.com/tx/0x275af8cfdc5597e4dd2387b79e73c48611a1f696cfd0a1e21630de1ae1527833) · [`setAllowedSourceRegistry()`](https://eth-sepolia.blockscout.com/tx/0xf430bac19840f534a214e634f8c84be769fb8d73c03123067c428b198df58219) |
+
+> **Runtime Transparency**: Both contracts are live and **Blockscout source-verified** (`Pass - Verified`) and wired directly into `https://mapae.web-three.net/api/v1/health`. The hosted Cloudflare Workers runtime executes `HSP_MODE=SANDBOX` with **real `viem` EIP-712 cryptographic signing**, **per-visitor isolated Durable Objects (`MapaeSignerDO`)**, **HttpOnly `mapae_owner` cookie separation**, and **live HTTP 402 + MCP endpoints**. Switching to HSP QA LIVE or HSK Mainnet (`177`) requires only environment configuration.
 
 ---
 
