@@ -116,30 +116,129 @@ Commercial AI assistants (`Claude Duet`, `OpenAI dots`, `Perplexity Computer`, `
 
 ---
 
-## Architecture — 5 HashKey Ecosystem Primitives
+## Architecture — 5 Organic HashKey Ecosystem Primitives
+
+Mapae separates **AI assistant execution** from **payment authority, cryptographic signing, and on-chain enforcement** across five tightly interlocked layers:
 
 ```mermaid
-flowchart LR
-    AI["Commercial AI Assistants<br/>(0 Private Keys · mpt_ Token Only)"]
-    MCP["MCP · SKILL.md · OpenAPI 3.1<br/>HTTP 402 · Browser Pay"]
-    DO["Cloudflare MapaeSignerDO<br/>(Isolated Signer + Atomic Policy Guard<br/>7-Step HSP + viem EIP-712)"]
-    HSK["MapaeRegistry.sol<br/>(HashKey Chain 133 / 177)<br/>Caps · Merkle Scope · Anchors"]
-    CCIP["MapaeMirror.sol<br/>(Sepolia / Base via Chainlink CCIP)<br/>ERC-165 Cross-Chain Kill-Switch"]
+flowchart TB
+    subgraph USER["1. Owner Surface (Zero Persistent Wallet)"]
+        PWA["Owner Console & Mobile PWA<br/>/app · /approve/:id · /pair/:code"]
+        WALLET["Optional 1-Time EIP-6963 Wallet<br/>MapaeRegistry.issue() / SIWE<br/>Auto-Disconnects Immediately"]
+        PWA -. "1-Time Sign Only" .-> WALLET
+    end
 
-    AI --> MCP --> DO
-    DO --> HSK
-    HSK -- "revokeAndPropagate()" --> CCIP
+    subgraph AI["2. 24/7 Cloud & Local AI Assistants (0 Private Keys)"]
+        CLIENTS["Claude · ChatGPT · Grok · Perplexity<br/>Claude Code · Codex · Cursor · OpenCode"]
+        TOK["Holds ONLY Scoped Pass Token (mpt_...)<br/>+ Agent Poll Token (mpp_...)"]
+        CLIENTS --- TOK
+    end
+
+    subgraph EDGE["3. Cloudflare Edge Control & Isolated Signer Plane"]
+        MCP["MCP Layer (6 Tools)<br/>/mcp (Streamable HTTP) · /mcp/oauth (OAuth 2.1)<br/>npx mapae-mcp · SKILL.md · OpenAPI 3.1"]
+        COORD["Global Coordinator DO<br/>Routes req_ / drift_ / sha256(mpt_)<br/>OAuth 2.1 · QR Pairing · SIWE Nonces"]
+        DO["Per-Owner Isolated MapaeSignerDO<br/>Atomic Cent Reservation · >5% Drift Guard<br/>Per-Pass viem EIP-712 · HTTP 402 Gateway"]
+        MCP --> COORD --> DO
+    end
+
+    subgraph HSKLAYER["4. Official HSP Settlement & HashKey Chain Authority"]
+        HSP["Official HSP 8-Tool Gateway<br/>get_chain_config -> create_order -> prepare<br/>EIP-3009 Gasless USDC -> query_payment"]
+        REG["MapaeRegistry.sol (HSK Mainnet 177)<br/>0x3a84...e3D3 · Verified<br/>issue() · delegate() · consume() · anchorReceipts() · revoke()"]
+    end
+
+    subgraph CCIPLAYER["5. Chainlink CCIP Cross-Chain Kill-Switch"]
+        MIRROR["MapaeMirror.sol (Sepolia / Base)<br/>0xC878...3d3a · ERC-165 OffRamp Receiver<br/>ccipReceive() -> assertChainActive()"]
+    end
+
+    CLIENTS -- "JSON-RPC 2.0 / HTTP 402" --> MCP
+    PWA -- "HttpOnly mapae_owner<br/>1-Tap Approve / Drift / Revoke" --> COORD
+    WALLET -- "1-Time issue() Tx" --> REG
+    DO -- "Verify MapaeIssued RPC<br/>+ Consume / Anchor / Revoke" --> REG
+    DO -- "7/8-Step Signed Settlement" --> HSP
+    REG -- "revokeAndPropagate()<br/>via Chainlink CCIP" --> MIRROR
 ```
 
-| # | HashKey Primitive | Key Files | What It Does |
-|---|---|---|---|
-| **1** | **MCP & Commercial Plugin** | [`apps/worker/src/mcp-server.ts`](./apps/worker/src/mcp-server.ts), [`packages/mapae-mcp/`](./packages/mapae-mcp/), [`plugin/`](./plugin/) | 6 standard MCP tools (`mapae_request`, `mapae_poll_approval`, `mapae_quote`, `mapae_pay`, `mapae_status`, `mapae_close`), zero-key stdio shim (`npx mapae-mcp`), OAuth 2.1 + PKCE `S256`, `SKILL.md`, OpenAPI 3.1, and Browser Pay checkout |
-| **2** | **Payment Mandate Ledger** | [`contracts/src/MapaeRegistry.sol`](./contracts/src/MapaeRegistry.sol) | Cumulative spend caps across parent/child delegation trees (`ExceedsMapaeCap`), Merkle merchant allowlists (`MerchantNotInScope`), root-tree replay guard (`OrderAlreadyConsumed`), and receipt Merkle anchoring |
-| **3** | **HSP 7-Step Settlement** | [`apps/worker/src/hsp-adapter.ts`](./apps/worker/src/hsp-adapter.ts), [`apps/worker/src/engine.ts`](./apps/worker/src/engine.ts) | `create_order → get_order → prepare_payment → eip712_sign → finalize_payment → submit_payment → query_payment` inside isolated `MapaeSignerDO` with price-drift hold (`>5%`) and atomic integer-cent reservation |
-| **4** | **Multi-Wallet & Multi-Rail** | [`apps/worker/src/workspace-store.ts`](./apps/worker/src/workspace-store.ts), [`apps/web/src/app/WalletsPage.tsx`](./apps/web/src/app/WalletsPage.tsx) | EOA, Safe Multisig 2/3, and Session Vault controls across HSP Stablecoin (`USDC`/`USDT`), EIP-3009 Gasless, HTTP 402, Standing Mandates, and Chainlink CCIP |
-| **5** | **Chainlink CCIP Kill-Switch** | [`contracts/src/MapaeMirror.sol`](./contracts/src/MapaeMirror.sol) | ERC-165 OffRamp receiver propagating 1-tap HSK revocations to Ethereum Sepolia & Base mirrors, immediately blocking parents and all delegated descendants |
+---
 
-For the full security boundary specification (HttpOnly `mapae_owner` vs `?ws=` isolation, concurrent wallet reservation, and strict 2-step HTTP 402 idempotency), see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
+## AI Assistant ↔ User ↔ Mapae Interaction Flow (CIBA Out-of-Band Pass)
+
+How a user and a 24/7 cloud AI assistant actually exchange messages, issue a 1-time scoped pass, settle silently inside the cap, handle price drift, and seal remaining authority:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User (Web / Mobile)
+    participant AI as AI Assistant (0 Keys)
+    participant MCP as Mapae MCP & Coordinator
+    participant DO as Isolated MapaeSignerDO
+    participant HSP as Official HSP Gateway / HTTP 402
+    participant HSK as MapaeRegistry (HSK 177)
+    participant CCIP as MapaeMirror (CCIP)
+
+    rect rgb(244, 246, 250)
+        note over User,HSK: Phase 1 — Natural Request & 1-Time Scoped Pass Issuance (CIBA)
+        User->>AI: "Find the quietest humidifier under $110 and complete checkout"
+        AI->>MCP: mapae_request(task, capUsd=108, category="shopping", ttlHours=12)
+        MCP->>DO: Create pending pass & derive isolated disposablePassAddress
+        MCP-->>AI: approvalUrl (/approve/req_...) + pollToken (mpp_...) [0 keys]
+        AI-->>User: Share clickable approvalUrl in chat
+        AI->>MCP: mapae_poll_approval(req_..., mpp_...) [waiting]
+        User->>MCP: Open /approve/req_... -> review cap & stores -> Tap Approve
+        opt Optional 1-Time On-Chain Anchor (Auto-Disconnects Wallet)
+            User->>HSK: EIP-6963 1-time MapaeRegistry.issue(salt, passAddr, cap, merkleRoot, ttl)
+            DO->>HSK: Verify MapaeIssued log via HSK 177 RPC
+        end
+        MCP-->>AI: Approved! Deliver scoped 1-time proxyToken (mpt_...)
+    end
+
+    rect rgb(240, 250, 245)
+        note over AI,HSK: Phase 2 — Silent HTTP 402 Micro-APIs & 7/8-Step HSP Checkout
+        AI->>HSP: GET /merchants/reviewpulse/acoustic (no token)
+        HSP-->>AI: 402 PAYMENT_REQUIRED (orderId, $0.03)
+        AI->>HSP: Retry with X-Mapae-Token: mpt_... + X-Mapae-Order-Id
+        DO->>DO: Atomic cent cap check + auto-settle (0 popups)
+        HSP-->>AI: 200 OK (review data + auto_settled receipt)
+        AI->>MCP: mapae_quote("homecraft", "humidifier-4l")
+        MCP-->>AI: Authoritative server-locked quote ($100.08, orderId)
+        AI->>MCP: mapae_pay(orderId, mpt_..., idempotencyKey)
+        DO->>DO: Verify scope, cap, replay & price drift (<=5%) -> viem EIP-712 sign
+        DO->>HSP: 7/8-Step HSP EIP-3009 Gasless Settlement (USDC)
+        HSP-->>DO: payment-finalized + txHash
+        DO->>HSK: consume(exactAmount, hspOrderHash) & anchorReceipts(merkleRoot, hspRef)
+        MCP-->>AI: Settled receipt + remaining allowance ($7.83 left)
+        AI-->>User: "Done! Purchased HomeCraft 4.2L ($100.08). Receipt & $7.83 left."
+    end
+
+    rect rgb(253, 245, 245)
+        note over User,CCIP: Phase 3 — Guardrails (Drift Hold / Over-Cap Block) & Instant Seal / CCIP Revoke
+        alt Merchant Price Jumps > 5%
+            DO-->>AI: PriceDriftHeld + driftApprovalUrl (/approve/drift/...)
+            AI-->>User: Send 1-tap drift approval link
+            User->>MCP: 1-Tap Approve Drift -> DO signs & settles
+        else Over-Cap or Unapproved Store Attempt
+            DO-->>AI: 402 Blocked BEFORE signing (ExceedsMapaeCap / MerchantNotInScope)
+        end
+        alt Mission Complete (Auto-Seal)
+            AI->>MCP: mapae_close(mpt_...)
+            DO->>DO: Seal pass & release unused authority (subsequent pay rejected)
+        else Emergency Owner Kill-Switch
+            User->>MCP: 1-Tap Revoke in Console
+            DO->>HSK: MapaeRegistry.revoke(mandateId)
+            HSK->>CCIP: revokeAndPropagate() -> MapaeMirror.ccipReceive()
+            CCIP-->>AI: Parent + all delegated sub-agents blocked across chains
+        end
+    end
+```
+
+| # | Official Tool / Ecosystem Primitive | Key Files | Organic Role in Workflow |
+|---|---|---|---|
+| **1** | **HSP API (HashKey Stablecoin Payment)** | [`apps/worker/src/hsp-adapter.ts`](./apps/worker/src/hsp-adapter.ts), [`PROOF.md`](./PROOF.md) | 8-tool Official HSP QA MCP client (`get_chain_config → create_order → get_order → prepare_payment → EIP-712 → finalize_payment → submit_payment → query_payment`) executing real Circle USDC EIP-3009 gasless settlements (`5/5 payment-finalized`, `app_key=Z3I63VAI`) |
+| **2** | **Payment Mandate (`MapaeRegistry.sol`)** | [`contracts/src/MapaeRegistry.sol`](./contracts/src/MapaeRegistry.sol), [`apps/web/src/lib/wallet.ts`](./apps/web/src/lib/wallet.ts) | HSK Mainnet `177` verified authority ledger (`0x3a84...e3D3`) enforcing cumulative delegation caps (`ExceedsMapaeCap`), Merkle merchant scopes (`MerchantNotInScope`), root-tree replay protection (`OrderAlreadyConsumed`), receipt Merkle anchoring, and 1-time EIP-6963 browser anchoring |
+| **3** | **HSP Gateway & HTTP 402 Facilitator** | [`apps/worker/src/engine.ts`](./apps/worker/src/engine.ts), [`apps/worker/src/merchants.ts`](./apps/worker/src/merchants.ts), `MapaeSignerDO` | Isolated per-owner signer holding derived pass keys (0 keys in AI), atomic integer-cent budget & shared-wallet reservations, silent HTTP 402 metered API auto-settlement, and `>5%` server-side price-drift holds |
+| **4** | **MCP (`2025-03-26`) + OAuth 2.1 + CIBA** | [`apps/worker/src/mcp-server.ts`](./apps/worker/src/mcp-server.ts), [`apps/worker/src/oauth.ts`](./apps/worker/src/oauth.ts), [`packages/mapae-mcp/`](./packages/mapae-mcp/) | 6 purpose-built payment tools (`mapae_request`, `mapae_poll_approval`, `mapae_quote`, `mapae_pay`, `mapae_status`, `mapae_close`) over Streamable HTTP `/mcp`, OAuth 2.1 + PKCE `/mcp/oauth`, zero-key `npx mapae-mcp`, `SKILL.md`, and OpenAPI 3.1 |
+| **5** | **Chainlink CCIP Kill-Switch (`MapaeMirror.sol`)** | [`contracts/src/MapaeMirror.sol`](./contracts/src/MapaeMirror.sol), [`apps/worker/src/workspace-store.ts`](./apps/worker/src/workspace-store.ts) | Verified ERC-165 OffRamp receiver on Ethereum Sepolia (`0xC878...3d3a`, wired on-chain to HSK Mainnet `177` & Testnet `133`) propagating 1-tap revocations across chains and blocking parents + all delegated descendants via `assertChainActive()` |
+
+For the full security boundary specification (HttpOnly `mapae_owner` vs `?ws=` isolation, OAuth 2.1 PKCE + family revocation, concurrent wallet reservation, and strict 2-step HTTP 402 idempotency), see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
 
 ---
 

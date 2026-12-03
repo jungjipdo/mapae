@@ -4,33 +4,49 @@ Mapae separates **AI assistant execution** from **payment authority & signing**.
 
 ---
 
-## 1. End-to-End Request & Settlement Pipeline
+## 1. End-to-End AI Assistant ↔ User ↔ Mapae Pipeline (V2 CIBA + OAuth 2.1)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant AI as Commercial AI Assistant (0 keys)
-    participant MCP as Mapae Remote MCP / HTTP 402
-    participant DO as MapaeSignerDO (Isolated Signer)
-    participant Owner as Owner Console / Mobile PWA
-    participant HSK as MapaeRegistry (HashKey Chain)
+    actor User as Owner (Web / Mobile PWA)
+    participant AI as Commercial AI Assistant (0 Keys)
+    participant MCP as Mapae MCP (/mcp · /mcp/oauth)
+    participant COORD as Global Coordinator DO
+    participant DO as Isolated MapaeSignerDO
+    participant HSP as Official HSP Gateway / HTTP 402
+    participant HSK as MapaeRegistry (HSK 177)
     participant CCIP as MapaeMirror (Sepolia / Base via CCIP)
 
-    AI->>MCP: mapae_request(task, capUsd, allowedCategories)
-    MCP->>DO: Persist pending mandate (no proxyToken yet)
-    DO-->>Owner: Live 4s poll syncs approval queue badge
-    Owner->>DO: 1-Tap Approve (HttpOnly mapae_owner + ownerSessionToken)
-    DO-->>Owner: One-time scoped proxy token (mpt_...) + HSK anchor
-    AI->>MCP: GET /merchants/reviewpulse/:sku
-    MCP-->>AI: 402 PAYMENT_REQUIRED (quote.orderId)
-    AI->>MCP: Retry with X-Mapae-Token + X-Mapae-Order-Id
-    DO->>DO: Atomic integer-cent wallet & mandate reservation
-    DO->>DO: 7-Step HSP Pipeline + real viem EIP-712 signature
-    MCP-->>AI: 200 OK (auto_settled receipt + data)
-    AI->>MCP: mapae_pay(over-cap order)
-    DO-->>AI: 402 blocked_exceeds_cap (ExceedsMapaeCap)
-    Owner->>DO: 1-Tap Revoke
-    DO->>HSK: revokeAndPropagate(mandateId, ccipDestinations)
+    User->>AI: Natural spending request ("Quiet humidifier <= $110")
+    AI->>MCP: mapae_request(task, capUsd=108, category="shopping")
+    MCP->>COORD: Register CIBA req_... + route to owner workspace DO
+    DO->>DO: Derive isolated disposablePassAddress (0 keys leaked)
+    MCP-->>AI: approvalUrl (/approve/req_...) + pollToken (mpp_...)
+    AI-->>User: Send approvalUrl in chat
+    AI->>MCP: mapae_poll_approval(req_..., mpp_...)
+    User->>MCP: Open /approve/req_... (HttpOnly mapae_owner auth) -> 1-Tap Approve
+    opt Optional 1-Time EIP-6963 Wallet Anchor (Auto-Disconnects)
+        User->>HSK: MapaeRegistry.issue(salt, passAddr, cap, scopeMerkleRoot, ttl)
+        DO->>HSK: Verify MapaeIssued log via HSK 177 RPC
+    end
+    MCP-->>AI: Scoped 1-time proxyToken (mpt_...)
+    AI->>HSP: GET /merchants/reviewpulse/acoustic -> 402 -> Retry w/ X-Mapae-Token
+    DO->>DO: Atomic cent reservation + auto-settle ($0.03 x 3, 0 popups)
+    HSP-->>AI: 200 OK (auto_settled receipt + data)
+    AI->>MCP: mapae_quote -> mapae_pay(orderId, mpt_..., idempotencyKey)
+    DO->>DO: Verify cap, scope, replay, drift (<=5%) -> per-pass viem EIP-712 sign
+    DO->>HSP: 7/8-Step HSP EIP-3009 Gasless Settlement (USDC)
+    DO->>HSK: consume(exactAmount, hspOrderHash) & anchorReceipts(merkleRoot, hspRef)
+    MCP-->>AI: Settled receipt + remaining allowance
+    alt Price Drift > 5%
+        DO-->>AI: PriceDriftHeld + driftApprovalUrl (/approve/drift/...)
+        User->>MCP: 1-Tap Approve Drift -> DO signs & settles
+    else Over-Cap or Revoked
+        DO-->>AI: 402 Blocked BEFORE signing (ExceedsMapaeCap / ParentChainInactive)
+    end
+    User->>MCP: 1-Tap Revoke (or AI calls mapae_close)
+    DO->>HSK: revoke(mandateId) / revokeAndPropagate()
     HSK->>CCIP: CCIP OffRamp -> ccipReceive()
     CCIP-->>AI: Parent + all delegated descendants blocked immediately
 ```
