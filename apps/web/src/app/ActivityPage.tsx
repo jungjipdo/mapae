@@ -19,12 +19,13 @@ interface ActivityPageProps {
   filters: ActivityFilters;
   onFiltersChange: (next: ActivityFilters) => void;
   onViewMandate: (id: string) => void;
+  onRunDemo?: () => void;
   mutate: SnapshotMutation;
   busy: boolean;
 }
 
 const outcomes = ['All', 'Settled', 'Held', 'Blocked'] as const;
-const spans = { '24h': 1, '7d': 7, '30d': 30 };
+const spans: Record<DateRangePreset, number> = { '24h': 1, '7d': 7 };
 const stepOrder: HspStepTrace['step'][] = [
   'create_order',
   'get_order',
@@ -170,7 +171,7 @@ function ActivityDrawer({
   );
 }
 
-export function ActivityPage({ snapshot, range, filters, onFiltersChange, onViewMandate, mutate, busy }: ActivityPageProps) {
+export function ActivityPage({ snapshot, range, filters, onFiltersChange, onViewMandate, onRunDemo, mutate, busy }: ActivityPageProps) {
   const { locale, t } = useI18n();
   const [outcome, setOutcome] = useState<(typeof outcomes)[number]>('All');
   const [rail, setRail] = useState('ALL');
@@ -181,7 +182,12 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
     : undefined;
   const latestDate = snapshot.dailySpend.at(-1)?.date;
   const latestDayEnd = latestDate ? Date.parse(`${latestDate}T00:00:00Z`) + 86_400_000 : NaN;
-  const start = Number.isFinite(latestDayEnd) ? latestDayEnd - spans[range] * 86_400_000 : NaN;
+  const start =
+    range === '24h'
+      ? Date.now() - 86_400_000
+      : Number.isFinite(latestDayEnd)
+        ? latestDayEnd - spans[range] * 86_400_000
+        : NaN;
   const ledger = snapshot.activities.filter((record) => {
     const time = Date.parse(record.occurredAt);
     const group = groupOutcome(record.outcome);
@@ -218,8 +224,33 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
     }, t.activity.toastDriftApproved);
   }
 
+  const heldDrifts = snapshot.activities.filter((entry) => entry.outcome === 'held_drift');
+
   return (
     <div className="grid min-w-0 gap-4">
+      {heldDrifts.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warn/45 bg-warn/[0.08] px-4 py-3 text-[13.5px]">
+          <div className="flex min-w-0 items-center gap-2 text-ink">
+            <ShieldAlert size={16} strokeWidth={1.85} className="shrink-0 text-warn" aria-hidden="true" />
+            <span className="font-medium">
+              {locale === 'ko'
+                ? `견적 대비 +5% 초과 가격 변동으로 보류된 주문 ${heldDrifts.length}건이 있습니다`
+                : `${heldDrifts.length} order${heldDrifts.length > 1 ? 's' : ''} held for >5% price drift`}
+            </span>
+          </div>
+          {heldDrifts.length === 1 && canApprove(heldDrifts[0]) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => approveDrift(heldDrifts[0].id)}
+              className={driftApproveClass}
+            >
+              <ShieldCheck size={14} strokeWidth={2} className="shrink-0 text-[#34c48b]" aria-hidden="true" />
+              <span>{t.actions.approveDrift}</span>
+            </button>
+          )}
+        </div>
+      )}
       <div className="flex min-w-0 flex-wrap items-center gap-2.5">
         <div role="group" aria-label={t.activity.status} className="inline-flex max-w-full rounded-[10px] border border-line bg-soft p-0.5">
           {outcomes.map((key) => (
@@ -325,7 +356,32 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
             ))}
             {ledger.length === 0 && (
               <tr className="block md:table-row">
-                <td colSpan={7} className="block px-4 py-10 text-center text-[15px] text-muted md:table-cell">{t.activity.noMatching}</td>
+                <td colSpan={7} className="block px-4 py-12 text-center md:table-cell">
+                  <p className="text-[15px] font-medium text-ink">
+                    {snapshot.activities.length === 0
+                      ? locale === 'ko' ? '아직 기록된 결제 내역이 없습니다' : 'No payment activity recorded yet'
+                      : t.activity.noMatching}
+                  </p>
+                  {snapshot.activities.length === 0 && (
+                    <div className="mt-2 flex flex-col items-center gap-3">
+                      <p className="text-[13.5px] text-muted">
+                        {locale === 'ko'
+                          ? 'AI 비서가 결제하거나 가습기 시나리오를 실행하면 7단계 HSP 트레이스와 함께 여기에 기록됩니다.'
+                          : 'Payments from your AI assistant or a Sandbox mission run will appear here with full 7-step HSP traces.'}
+                      </p>
+                      {onRunDemo && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={onRunDemo}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-ink px-4 text-[13.5px] font-medium text-card hover:opacity-90 disabled:opacity-50"
+                        >
+                          {locale === 'ko' ? '가습기 시나리오 체험' : 'Run humidifier test'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </td>
               </tr>
             )}
           </tbody>

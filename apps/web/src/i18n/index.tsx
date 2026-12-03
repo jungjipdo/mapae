@@ -79,6 +79,7 @@ const KO_OUTCOME: Record<ActivityRecord['outcome'], string> = {
   held_drift: '보류 · 변동',
   blocked_cap: '차단 · 한도',
   blocked_revoked: '차단 · 철회',
+  blocked_policy: '차단 · 정책',
 };
 
 const EN_OUTCOME: Record<ActivityRecord['outcome'], string> = {
@@ -87,6 +88,7 @@ const EN_OUTCOME: Record<ActivityRecord['outcome'], string> = {
   held_drift: 'Held · Drift',
   blocked_cap: 'Blocked · Cap',
   blocked_revoked: 'Blocked · Revoked',
+  blocked_policy: 'Blocked · Policy',
 };
 
 export function localizeOutcome(outcome: ActivityRecord['outcome'], locale: Locale): string {

@@ -78,7 +78,8 @@ export function PastelBarChart({ label, headlineValue, unit, money, data, metric
                 const on = active === i;
                 const edge = i === 0 ? 'left-0' : i === data.length - 1 ? 'right-0' : 'left-1/2 -translate-x-1/2';
                 const change = p ? Math.round(((v - p) / p) * 100) : null;
-                const displayDate = locale === 'ko'
+                const isIsoDate = /^\d{4}-\d{2}-\d{2}$/.test(d.date);
+                const displayDate = isIsoDate && locale === 'ko'
                   ? `${d.date.slice(5, 7).replace(/^0/, '')}월 ${d.date.slice(8).replace(/^0/, '')}일`
                   : d.label;
                 return (
@@ -144,15 +145,17 @@ export function PastelBarChart({ label, headlineValue, unit, money, data, metric
           <div className="mt-2.5 flex gap-[3%] text-[12px] text-muted" aria-hidden>
             {data.map((d, i) => {
               const show = i % labelEvery === 0 || i === data.length - 1;
+              const isIsoDate = /^\d{4}-\d{2}-\d{2}$/.test(d.date);
               const prevMonth = i > 0 ? data[i - 1].label.split(' ')[0] : '';
               const [month, dayNum] = d.label.split(' ');
               const monthNum = d.date.slice(5, 7).replace(/^0/, '');
-              const compactLabel =
-                i === 0 || month !== prevMonth
+              const compactLabel = !isIsoDate
+                ? d.label
+                : i === 0 || month !== prevMonth
                   ? `${monthNum}/${dayNum ?? d.date.slice(8)}`
                   : (dayNum ?? d.label);
               const desktopLabel =
-                locale === 'ko'
+                isIsoDate && locale === 'ko'
                   ? `${monthNum}/${dayNum ?? d.date.slice(8)}`
                   : d.label;
               return (

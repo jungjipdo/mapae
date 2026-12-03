@@ -160,22 +160,24 @@ function ScopedPassesSection({ mandates }: { mandates: MandateItem[] }) {
 
 export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
   const { locale, t } = useI18n();
+  const isKo = locale === 'ko';
   const [topUpId, setTopUpId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'pools' | 'passes'>('pools');
   const sandbox = snapshot.env === 'Sandbox';
   const selectedWallet = snapshot.wallets.find(({ id }) => id === topUpId);
   const connected = snapshot.wallets.filter((wallet) => wallet.connected);
   const available = connected.reduce((sum, wallet) => sum + Math.max(0, wallet.balanceUsd - wallet.reservedUsd), 0);
   const reserved = connected.reduce((sum, wallet) => sum + wallet.reservedUsd, 0);
+  const activeRailsCount = snapshot.rails.filter(({ status }) => status === 'Active').length;
   const balanceStatLabel = sandbox
-    ? t.wallets.availableBalance
-    : locale === 'ko'
+    ? isKo ? '샌드박스 정책 한도 가용액' : 'Sandbox policy limit available'
+    : isKo
       ? '연결 지갑 잔액 (읽기 전용)'
       : 'Wallet Balance (Read-Only)';
   const stats = [
     [balanceStatLabel, formatUsd(available)],
     [t.wallets.reservedByMandates, formatUsd(reserved)],
-    [t.wallets.activeRails, count(snapshot.rails.filter(({ status }) => status === 'Active').length)],
-    [t.wallets.connectedChains, count(new Set(connected.map(({ chainId }) => chainId)).size)],
+    [t.wallets.activeRails, `${count(activeRailsCount)} / ${count(snapshot.rails.length)}`],
   ];
 
   function connect(id: string) {
@@ -191,17 +193,44 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
 
   return (
     <div className="grid min-w-0 gap-5">
-      <dl className="grid grid-cols-2 overflow-hidden rounded-[14px] border border-line bg-card md:grid-cols-4">
+      <dl className="grid grid-cols-1 overflow-hidden rounded-[14px] border border-line bg-card sm:grid-cols-3">
         {stats.map(([label, value], index) => (
-          <div key={label} className={`min-w-0 border-line px-5 py-5 ${index % 2 ? 'border-l' : 'md:border-l md:first:border-l-0'} ${index >= 2 ? 'border-t md:border-t-0' : ''}`}>
-            <dt className="text-[14px] font-medium text-muted">{label}</dt>
-            <dd className={`tnum mt-2 wrap-anywhere text-[30px] font-semibold leading-[1.1] tracking-[-0.03em] sm:text-[34px] ${index === 0 ? 'text-money' : 'text-ink'}`}>{value}</dd>
+          <div key={label} className={`min-w-0 border-line px-5 py-4 ${index > 0 ? 'border-t sm:border-t-0 sm:border-l' : ''}`}>
+            <dt className="text-[13.5px] font-medium text-muted">{label}</dt>
+            <dd className={`tnum mt-1.5 wrap-anywhere text-[28px] font-semibold leading-[1.1] tracking-[-0.03em] sm:text-[30px] ${index === 0 ? 'text-money' : 'text-ink'}`}>{value}</dd>
           </div>
         ))}
       </dl>
 
-      <ScopedPassesSection mandates={snapshot.mandates} />
+      {/* Clean 2-Tab Switcher — eliminates stacking 3 giant dense tables vertically */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="tablist" aria-label={isKo ? '지갑 및 패스 보기' : 'Wallets and passes tabs'} className="inline-flex rounded-[10px] border border-line bg-soft p-0.5">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pools'}
+            onClick={() => setActiveTab('pools')}
+            className={`h-9 rounded-[8px] px-3.5 text-[14px] font-medium ${activeTab === 'pools' ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
+          >
+            {isKo ? '정책 한도 풀 & 결제 레일' : 'Policy Pools & Rails'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'passes'}
+            onClick={() => setActiveTab('passes')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-[8px] px-3.5 text-[14px] font-medium ${activeTab === 'passes' ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
+          >
+            <span>{isKo ? '발급된 패스 주소' : 'Pass Addresses'}</span>
+            <span className="tnum rounded-[5px] bg-soft px-1.5 py-0.5 text-[12px] text-ink-2">{snapshot.mandates.length}</span>
+          </button>
+        </div>
+      </div>
 
+      {activeTab === 'passes' && <ScopedPassesSection mandates={snapshot.mandates} />}
+
+      {activeTab === 'pools' && (
+      <>
       <section aria-labelledby="connected-wallets" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
         <header className="border-b border-line px-4 py-3.5">
           <h2 id="connected-wallets" className="text-[16px] font-semibold">{sandbox ? t.v2.honest.poolsTitle : t.wallets.connectedWallets}</h2>
@@ -269,8 +298,8 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                 <div className="order-3 col-span-2 min-w-0 xl:order-none xl:col-span-1"><StatusChip label={rail.protocolLayer} tone="neutral" /></div>
                 <div className="order-5 tnum wrap-anywhere text-[14px] font-medium xl:order-none xl:text-right"><span className="block text-[13px] text-muted xl:sr-only">{t.wallets.volume}</span>{formatUsd(rail.volumeUsd)}</div>
                 <div className="order-6 tnum text-[14px] xl:order-none xl:text-right"><span className="block text-[13px] text-muted xl:sr-only">{t.wallets.calls}</span>{count(rail.calls)}</div>
-                <div className="order-7 tnum text-[14px] text-muted xl:order-none xl:text-right"><span className="block text-[13px] text-muted xl:sr-only">p50</span>{count(rail.p50LatencyMs)} ms</div>
-                <div className="order-8 tnum text-[14px] xl:order-none xl:text-right"><span className="block text-[13px] text-muted xl:sr-only">{t.wallets.success}</span>{count(rail.successRate)}%</div>
+                <div className="order-7 tnum text-[14px] text-muted xl:order-none xl:text-right"><span className="block text-[13px] text-muted xl:sr-only">p50</span>{rail.calls > 0 ? `${count(rail.p50LatencyMs)} ms` : '—'}</div>
+                <div className="order-8 tnum text-[14px] xl:order-none xl:text-right"><span className="block text-[13px] text-muted xl:sr-only">{t.wallets.success}</span>{rail.calls > 0 ? `${count(rail.successRate)}%` : '—'}</div>
                 <div className="order-4 col-span-2 min-w-0 justify-self-end xl:order-none xl:col-span-1 xl:justify-self-start" title={rail.sparkline.join(' · ')}>
                   <Sparkline values={rail.sparkline} width={68} height={24} color={active ? 'var(--color-money)' : 'var(--color-muted)'} />
                 </div>
@@ -294,6 +323,8 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
           {snapshot.rails.length === 0 && <li className="px-4 py-10 text-center text-[15px] text-muted">{t.wallets.noRails}</li>}
         </ul>
       </section>
+      </>
+      )}
       {selectedWallet && <TopUpDialog wallet={selectedWallet} mutate={mutate} busy={busy} close={() => setTopUpId(null)} sandbox={sandbox} />}
     </div>
   );

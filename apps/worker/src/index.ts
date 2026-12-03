@@ -601,10 +601,11 @@ export function createAppWithEngine(
 
   app.post('/api/v1/mapae', async (c) => {
     const body = await c.req.json();
+    const isOwner = hasOwnerCredential(c);
     // Validate wallet binding BEFORE mutating engine state so failed creation never leaves an orphan mandate
     const walletId = store.assertWalletExists(body.walletId ? String(body.walletId) : undefined);
     const cap = resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw }) ?? { budgetKrw: 150_000 };
-    const assistantName = String(body.assistantName ?? 'Claude Duet').slice(0, 80);
+    const assistantName = String(body.assistantName ?? 'MCP Client').slice(0, 80);
     const uiCategories = Array.isArray(body.categories)
       ? body.categories.map(String)
       : undefined;
@@ -637,10 +638,17 @@ export function createAppWithEngine(
       allowedMerchants,
       categories: uiCategories,
     });
-    store.recordConnectionCall(assistantName);
+    // Exit sample preview AFTER recording real mandate metadata so referenced wallets stay intact and the new pass is immediately visible
+    if (isOwner && store.snapshot().seeded) {
+      store.applySampleMode(engine, false, network);
+    }
+    // Manual pass creation by the owner from the Console is NOT an external AI MCP connection
+    if (!isOwner) {
+      store.recordConnectionCall(assistantName);
+    }
 
     return c.json(
-      hasOwnerCredential(c)
+      isOwner
         ? { mapae: record, workspace: buildWorkspace(c.req.url) }
         : { mapae: record },
       201,
@@ -681,7 +689,6 @@ export function createAppWithEngine(
     const settled = receipt.decision === 'settled' || receipt.decision === 'auto_settled';
     if (settled) {
       store.markSeedOrderResolved(target.orderId);
-      store.recordConnectionCall(target.assistantName);
     }
 
     return c.json(
@@ -766,14 +773,35 @@ export function createAppWithEngine(
     return c.json({ railId, status, workspace: buildWorkspace(c.req.url) });
   });
 
-  app.post('/api/v1/workspace/reset', (c) => {
+  app.post('/api/v1/workspace/sample', async (c) => {
+    if (engine.mode === 'LIVE') {
+      return c.json({ error: 'SAMPLE_FORBIDDEN_IN_LIVE_MODE' }, 403);
+    }
+    const ownerSession = c.req.header('X-Mapae-Owner-Session');
+    engine.verifyOwnerSession(ownerSession);
+    const body = await c.req.json().catch(() => ({}));
+    const enabled = body?.enabled !== false;
+    store.applySampleMode(engine, enabled, network);
+    return c.json({ ok: true, isSampleData: enabled, workspace: buildWorkspace(c.req.url) });
+  });
+
+  app.post('/api/v1/workspace/reset', async (c) => {
     if (engine.mode === 'LIVE') {
       return c.json({ error: 'RESET_FORBIDDEN_IN_LIVE_MODE' }, 403);
     }
     const ownerSession = c.req.header('X-Mapae-Owner-Session');
     engine.verifyOwnerSession(ownerSession);
+    const body = await c.req.json().catch(() => ({}));
+    const resetMode = body?.mode === 'sample' ? 'sample' : 'clean';
     const prevOwnerCookieSecret = store.getOwnerCookieSecret();
-    const { engineState, workspaceState } = createSeededEngineAndWorkspace(ownerSession);
+    const { engineState, workspaceState } =
+      resetMode === 'sample'
+        ? createSeededEngineAndWorkspace(ownerSession, network)
+        : (() => {
+            const e = createEmptyState();
+            if (ownerSession) e.ownerSessionToken = ownerSession;
+            return { engineState: e, workspaceState: createEmptyWorkspaceStoreState('SANDBOX', network) };
+          })();
     if (prevOwnerCookieSecret) {
       workspaceState.ownerCookieSecret = prevOwnerCookieSecret;
     }
@@ -826,8 +854,24 @@ export function createAppWithEngine(
 
   // One-click live mission runner (SANDBOX + owner session)
   app.post('/api/v1/scenario/humidifier', async (c) => {
+    if (engine.mode === 'LIVE') {
+      return c.json({ error: 'SCENARIO_FORBIDDEN_IN_LIVE_MODE' }, 403);
+    }
     const ownerSession = c.req.header('X-Mapae-Owner-Session');
     engine.verifyOwnerSession(ownerSession);
+
+    if (store.snapshot().seeded) {
+      store.applySampleMode(engine, false, network);
+    }
+
+    const wallets = store.snapshot().wallets;
+    const targetWallet =
+      wallets.find((w) => w.id === 'w-safe-hsk' && w.connected) ??
+      wallets.find((w) => w.connected) ??
+      wallets[0];
+    if (!targetWallet) {
+      return c.json({ error: 'WALLET_NOT_FOUND' }, 400);
+    }
 
     const req = engine.requestMapae({
       assistantName: 'Claude Duet',
@@ -840,7 +884,7 @@ export function createAppWithEngine(
     store.recordMandateMeta(req.mandateId, {
       assistantId: 'conn-claude-duet',
       assistantName: 'Claude Duet',
-      walletId: 'w-eoa-sepolia',
+      walletId: targetWallet.id,
       allowedMerchants: ['ReviewPulse API', 'HomeCraft Store'],
       categories: ['Data API', 'Commerce'],
     });
@@ -860,7 +904,7 @@ export function createAppWithEngine(
     const filterQuote = await engine.createQuote({ merchantId: 'homecraft', sku: 'hc-filter-2p' });
     receipts.push(await engine.payWithProxyToken({ orderId: filterQuote.orderId, proxyToken: token }));
 
-    store.recordConnectionCall('Claude Duet');
+    // Console-triggered guided demo does NOT fabricate an external MCP assistant connection
 
     return c.json({
       mapae: engine.getStatusByProxyToken(token).mapae,
@@ -900,24 +944,56 @@ export function createAppWithEngine(
       );
     }
     const ctx = mcpContext(c.req.url, requesterVerified);
+    const isBrowserSimulated = c.req.header('X-Mapae-Simulated-Request') === '1';
 
     const processSingle = async (item: JsonRpcRequest) => {
       const res = await handleMcpRpc(engine, item, ctx);
-      if (res.payload && item && item.method === 'tools/call') {
-        const toolName = String(item.params?.name ?? '');
-        const args = (item.params?.arguments ?? {}) as Record<string, unknown>;
-        const resultObj = (res.payload as { result?: { structuredContent?: Record<string, unknown> } }).result
-          ?.structuredContent;
-        if (toolName === 'mapae_request' && resultObj && typeof resultObj.mandateId === 'string') {
-          const assistantName =
-            typeof args.assistantName === 'string' && args.assistantName.trim()
-              ? args.assistantName.trim()
-              : 'Claude Duet';
-          store.recordMandateMeta(resultObj.mandateId, { assistantName });
-          store.recordConnectionCall(assistantName);
-        } else if (toolName === 'mapae_pay' && resultObj && typeof resultObj.mandateId === 'string') {
-          const m = engine.snapshot().mapaes[resultObj.mandateId];
-          if (m) store.recordConnectionCall(m.assistantName);
+      if (res.payload && item && !('error' in res.payload)) {
+        if (item.method === 'initialize' && !isBrowserSimulated) {
+          const clientInfo = (item.params as { clientInfo?: { name?: unknown } } | undefined)?.clientInfo;
+          const clientName =
+            typeof clientInfo?.name === 'string' && clientInfo.name.trim()
+              ? clientInfo.name.trim().slice(0, 80)
+              : null;
+          if (clientName) {
+            store.recordConnectionCall(clientName);
+          }
+        } else if (item.method === 'tools/call') {
+          const toolName = String(item.params?.name ?? '');
+          const args = (item.params?.arguments ?? {}) as Record<string, unknown>;
+          const resultObj = (res.payload as { result?: { structuredContent?: Record<string, unknown> } }).result
+            ?.structuredContent;
+          if (toolName === 'mapae_request' && resultObj && typeof resultObj.mandateId === 'string') {
+            if (isBrowserSimulated && store.snapshot().seeded) {
+              store.applySampleMode(engine, false, network);
+            }
+            const assistantName =
+              typeof args.assistantName === 'string' && args.assistantName.trim()
+                ? args.assistantName.trim()
+                : 'MCP Client';
+            store.recordMandateMeta(resultObj.mandateId, { assistantName });
+            if (!isBrowserSimulated) {
+              store.recordConnectionCall(assistantName);
+            }
+          } else if (toolName === 'mapae_pay' && resultObj && typeof resultObj.mandateId === 'string') {
+            const m = engine.snapshot().mapaes[resultObj.mandateId];
+            if (m && !isBrowserSimulated) store.recordConnectionCall(m.assistantName);
+          } else if (
+            !isBrowserSimulated &&
+            (toolName === 'mapae_quote' || toolName === 'mapae_status' || toolName === 'mapae_close')
+          ) {
+            const proxyToken = typeof args.proxyToken === 'string' ? args.proxyToken : null;
+            const mandateId = proxyToken ? engine.snapshot().tokenToMandate[proxyToken] : undefined;
+            const m = mandateId ? engine.snapshot().mapaes[mandateId] : undefined;
+            const attributed =
+              m?.assistantName ??
+              (typeof args.assistantName === 'string' && args.assistantName.trim()
+                ? args.assistantName.trim().slice(0, 80)
+                : null);
+            if (attributed) {
+              store.recordConnectionCall(attributed);
+            }
+          }
         }
       }
       return res;
@@ -1009,9 +1085,6 @@ export function createAppWithEngine(
       proxyToken: mandate.proxyToken,
       driftApprovalId: approval.approvalId,
     });
-    if (receipt.decision === 'settled' || receipt.decision === 'auto_settled') {
-      store.recordConnectionCall(mandate.assistantName);
-    }
     const decided = await coordinator.decideDrift({
       driftId,
       workspaceId,
@@ -1194,7 +1267,6 @@ export function createAppWithEngine(
         assistantName: record.assistantName,
         ...(merchantsOverride ? { allowedMerchants: merchantsOverride } : {}),
       });
-      store.recordConnectionCall(record.assistantName);
     } catch (err) {
       await coordinator.releaseApproval({ requestId });
       await releaseAnchor();
@@ -1682,19 +1754,16 @@ export function prepareWorkspaceStates(
   persistedEngine: MapaeEngineState | undefined,
   persistedWorkspace: WorkspaceStoreState | undefined,
   bootstrapOwnerSecret?: string,
+  network: 'mainnet' | 'testnet' = 'mainnet',
 ): { engineState: MapaeEngineState; workspaceState: WorkspaceStoreState; needsPersist: boolean } {
   let engineState = persistedEngine;
   let workspaceState = persistedWorkspace;
   let needsPersist = false;
   if (!engineState || !workspaceState) {
-    if (mode === 'LIVE') {
-      engineState = engineState ?? createEmptyState();
-      workspaceState = workspaceState ?? createEmptyWorkspaceStoreState('LIVE');
-    } else {
-      const seeded = createSeededEngineAndWorkspace(engineState?.ownerSessionToken);
-      engineState = engineState ?? seeded.engineState;
-      workspaceState = workspaceState ?? seeded.workspaceState;
-    }
+    // Clean by default in BOTH Sandbox and LIVE: zero fake connected assistants, zero fake spend!
+    // Users/judges can opt in to the Sandbox sample dataset via POST /api/v1/workspace/sample.
+    engineState = engineState ?? createEmptyState();
+    workspaceState = workspaceState ?? createEmptyWorkspaceStoreState(mode === 'LIVE' ? 'LIVE' : 'SANDBOX', network);
     needsPersist = true;
   }
   if (!workspaceState.ownerCookieSecret) {
@@ -1817,6 +1886,7 @@ export class MapaeSignerDO implements DurableObject {
         await this.state.storage.get<MapaeEngineState>(engineKey),
         await this.state.storage.get<WorkspaceStoreState>(wsKey),
         bootstrapOwnerSecret,
+        network,
       );
 
       if (prepared.needsPersist) {

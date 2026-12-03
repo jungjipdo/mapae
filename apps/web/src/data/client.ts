@@ -582,7 +582,10 @@ export class MapaeClient {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Mapae-Simulated-Request': '1',
+        },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: Date.now(),
@@ -652,17 +655,18 @@ export class MapaeClient {
     const nextSnapshot: WorkspaceSnapshot = {
       ...snapshot,
       updatedAt: 'Updated just now',
-      connections: snapshot.connections.map((c) =>
-        c.id === conn.id
-          ? { ...c, status: 'Connected', calls24h: c.calls24h + 1, lastCallAt: 'Just now' }
-          : c,
-      ),
       mandates: [created, ...snapshot.mandates],
     };
     return { snapshot: nextSnapshot, created };
   }
 
-  async runLiveMission(snapshot: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
+  async runLiveMissionWithSummary(snapshot: WorkspaceSnapshot): Promise<{
+    workspace: WorkspaceSnapshot;
+    autoCount: number;
+    settledCount: number;
+    blockedCount: number;
+    heldCount: number;
+  }> {
     if (!this.workerLive) await this.probeWorker();
     if (!this.workerLive) {
       throw new Error('Live Worker unavailable');
@@ -674,14 +678,25 @@ export class MapaeClient {
       const errText = await res.text().catch(() => res.statusText);
       throw new Error(`Mission runner failed (${res.status}): ${errText}`);
     }
-    const data = (await res.json()) as { workspace?: WorkspaceSnapshot };
-    if (data.workspace) return data.workspace;
-    const refreshed = await this.fetchWorkspace();
-    if (refreshed) return refreshed;
-    return snapshot;
+    const data = (await res.json()) as {
+      receipts?: Array<{ decision?: string }>;
+      workspace?: WorkspaceSnapshot;
+    };
+    const receipts = Array.isArray(data.receipts) ? data.receipts : [];
+    const autoCount = receipts.filter((r) => r.decision === 'auto_settled').length;
+    const settledCount = receipts.filter((r) => r.decision === 'settled').length;
+    const heldCount = receipts.filter((r) => r.decision === 'held_price_drift').length;
+    const blockedCount = receipts.length - autoCount - settledCount - heldCount;
+    const workspace = data.workspace ?? (await this.fetchWorkspace()) ?? snapshot;
+    return { workspace, autoCount, settledCount, blockedCount, heldCount };
   }
 
-  async resetWorkspace(snapshot: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
+  async runLiveMission(snapshot: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
+    const result = await this.runLiveMissionWithSummary(snapshot);
+    return result.workspace;
+  }
+
+  async resetWorkspace(snapshot: WorkspaceSnapshot, mode: 'clean' | 'sample' = 'clean'): Promise<WorkspaceSnapshot> {
     if (!this.workerLive) await this.probeWorker();
     if (!this.workerLive) {
       this.assertFailClosedOffline('workspace reset');
@@ -689,8 +704,26 @@ export class MapaeClient {
     }
     const res = await this.ownerFetch(`${API_BASE}/api/v1/workspace/reset`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
     });
     if (!res.ok) throw new Error(`Workspace reset failed (${res.status})`);
+    const data = (await res.json()) as { workspace?: WorkspaceSnapshot };
+    return data.workspace ?? snapshot;
+  }
+
+  async setSampleMode(snapshot: WorkspaceSnapshot, enabled: boolean): Promise<WorkspaceSnapshot> {
+    if (!this.workerLive) await this.probeWorker();
+    if (!this.workerLive) {
+      this.assertFailClosedOffline('sample mode toggle');
+      return snapshot;
+    }
+    const res = await this.ownerFetch(`${API_BASE}/api/v1/workspace/sample`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) throw new Error(`Sample mode toggle failed (${res.status})`);
     const data = (await res.json()) as { workspace?: WorkspaceSnapshot };
     return data.workspace ?? snapshot;
   }

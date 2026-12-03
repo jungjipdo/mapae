@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Activity, ArrowLeft, Clock, Command, LayoutDashboard, Menu, Moon, Network, Plug, ShieldCheck, Sun, Wallet, X,
+  Activity, ArrowLeft, Command, LayoutDashboard, Menu, Moon, Network, Plug, ShieldCheck, Sun, Wallet, X,
 } from 'lucide-react';
 import type { AppView, DateRangePreset, WorkspaceSnapshot } from '../domain/types';
 import { mapaeClient } from '../data/client';
-import { LocaleToggle, localizeRelativeTime, useI18n } from '../i18n';
+import { LocaleToggle, useI18n } from '../i18n';
 import { BrandMark, StatusChip } from '../ui';
 import { ActivityPage } from './ActivityPage';
 import { ConnectionsPage } from './ConnectionsPage';
@@ -38,13 +38,13 @@ export type SnapshotMutation = (
 
 const navigation = [
   { view: 'overview', icon: LayoutDashboard, shortcut: '1' },
-  { view: 'activity', icon: Activity, shortcut: '2' },
+  { view: 'connections', icon: Plug, shortcut: '2' },
   { view: 'mandates', icon: ShieldCheck, shortcut: '3' },
-  { view: 'wallets', icon: Wallet, shortcut: '4' },
-  { view: 'connections', icon: Plug, shortcut: '5' },
+  { view: 'activity', icon: Activity, shortcut: '4' },
+  { view: 'wallets', icon: Wallet, shortcut: '5' },
 ] as const;
 
-const ranges: DateRangePreset[] = ['24h', '7d', '30d'];
+const ranges: DateRangePreset[] = ['24h', '7d'];
 
 function linkedMandate(): string | null {
   return new URLSearchParams(window.location.hash.slice(1)).get('mandate');
@@ -71,6 +71,7 @@ export function AppShell({
   const cmdDialog = useRef<HTMLDialogElement>(null);
   const pendingMutation = useRef(false);
   const pendingCount = snapshot.mandates.filter(({ status }) => status === 'pending').length;
+  const heldDriftCount = snapshot.activities.filter(({ outcome }) => outcome === 'held_drift').length;
   const ThemeIcon = theme === 'light' ? Moon : Sun;
   const themeLabel = theme === 'light' ? t.nav.darkTheme : t.nav.lightTheme;
 
@@ -191,6 +192,24 @@ export function AppShell({
     window.history.replaceState(window.history.state, '', pathname + search + '#mandate=' + encodeURIComponent(id));
   }
 
+  function runHumidifierDemo(redirectToActivity = false) {
+    if (snapshot.env !== 'Sandbox') return;
+    let summaryMsg = locale === 'ko' ? '가습기 시나리오 실행 완료' : 'Humidifier mission completed';
+    void mutate(async (current) => {
+      const res = await mapaeClient.runLiveMissionWithSummary(current);
+      summaryMsg =
+        locale === 'ko'
+          ? `가습기 시나리오 실행 완료 (자동 정산 ${res.autoCount}건 · 본결제 ${res.settledCount}건 · 차단 ${res.blockedCount}건${res.heldCount > 0 ? ` · 보류 ${res.heldCount}건` : ''})`
+          : `Humidifier mission done (${res.autoCount} auto · ${res.settledCount} settled · ${res.blockedCount} blocked${res.heldCount > 0 ? ` · ${res.heldCount} held` : ''})`;
+      return res.workspace;
+    }).then((ok) => {
+      if (ok) {
+        setToast({ message: summaryMsg });
+        if (redirectToActivity) navigate('activity');
+      }
+    });
+  }
+
   const commandActions = [
     ...navigation.map(({ view: target }) => ({
       id: `nav-${target}`,
@@ -216,21 +235,20 @@ export function AppShell({
         setCmdOpen(false);
       },
     },
-    {
-      id: 'run-live-mission',
-      label: locale === 'ko' ? '실시간 가습기 미션 실행' : 'Run live humidifier mission',
-      hint: 'HSP × 402',
-      run: () => {
-        setCmdOpen(false);
-        setConfirmReset(false);
-        void mutate(
-          (current) => mapaeClient.runLiveMission(current),
-          locale === 'ko' ? '실시간 가습기 미션이 정산 원장에 기록됨' : 'Live humidifier mission recorded to ledger',
-        ).then((ok) => {
-          if (ok) navigate('activity');
-        });
-      },
-    },
+    ...(snapshot.env === 'Sandbox'
+      ? [
+          {
+            id: 'run-live-mission',
+            label: locale === 'ko' ? '실시간 가습기 미션 실행' : 'Run live humidifier mission',
+            hint: 'HSP × 402',
+            run: () => {
+              setCmdOpen(false);
+              setConfirmReset(false);
+              runHumidifierDemo(true);
+            },
+          },
+        ]
+      : []),
     {
       id: 'inspect-live-proof',
       label: t.v2.sandbox.inspect,
@@ -300,6 +318,14 @@ export function AppShell({
               className={`tnum rounded-[6px] bg-warn/20 px-1.5 py-0.5 text-[12px] font-semibold text-ink ${mobile ? 'absolute right-1.5 top-1.5' : 'ml-auto'}`}
             >
               {pendingCount}
+            </span>
+          )}
+          {target === 'activity' && heldDriftCount > 0 && (
+            <span
+              aria-label={locale === 'ko' ? `변동 보류 ${heldDriftCount}건` : `${heldDriftCount} held`}
+              className={`tnum rounded-[6px] bg-warn/20 px-1.5 py-0.5 text-[12px] font-semibold text-ink ${mobile ? 'absolute right-1.5 top-1.5' : 'ml-auto'}`}
+            >
+              {heldDriftCount}
             </span>
           )}
         </button>
@@ -374,31 +400,26 @@ export function AppShell({
             </nav>
           </div>
 
-          {/* Crisp Segmented Toolbar (no giant pill wrapper) */}
+          {/* Crisp Segmented Toolbar — show date range ONLY on Overview & Activity */}
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:w-fit sm:justify-end">
-            <span
-              className="hidden h-8 items-center gap-1.5 rounded-[9px] bg-card px-2.5 text-[12.5px] font-medium whitespace-nowrap text-ink-2 ring-1 ring-inset ring-line shadow-card xl:inline-flex"
-              title={localizeRelativeTime(snapshot.updatedAt, locale)}
-            >
-              <Clock size={13} strokeWidth={1.8} className="shrink-0 text-money" aria-hidden="true" />
-              <span>{localizeRelativeTime(snapshot.updatedAt, locale)}</span>
-            </span>
-            <div role="group" aria-label={t.nav.dateRange} className="inline-flex shrink-0 rounded-[10px] border border-line bg-soft p-0.5">
-              {ranges.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  aria-pressed={range === preset}
-                  onClick={() => {
-                    setRange(preset);
-                    setFilters((current) => ({ ...current, day: undefined }));
-                  }}
-                  className={`tnum h-8 rounded-[8px] px-2.5 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-accent ${range === preset ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
+            {(view === 'overview' || view === 'activity') && (
+              <div role="group" aria-label={t.nav.dateRange} className="inline-flex shrink-0 rounded-[10px] border border-line bg-soft p-0.5">
+                {ranges.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={range === preset}
+                    onClick={() => {
+                      setRange(preset);
+                      setFilters((current) => ({ ...current, day: undefined }));
+                    }}
+                    className={`tnum h-8 rounded-[8px] px-2.5 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-accent ${range === preset ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
             <StatusChip
               label={snapshot.env}
               tone={snapshot.env === 'Live' ? 'money' : 'neutral'}
@@ -411,9 +432,35 @@ export function AppShell({
           </div>
         </header>
 
-        <SandboxProofStrip open={proofOpen} onOpenChange={setProofOpen} workspaceId={snapshot.workspaceId} isSampleData={snapshot.isSampleData} />
+        <SandboxProofStrip
+          open={proofOpen}
+          onOpenChange={setProofOpen}
+          workspaceId={snapshot.workspaceId}
+          isSampleData={snapshot.isSampleData}
+          env={snapshot.env}
+          busy={busy}
+          onToggleSample={() => {
+            const enable = !snapshot.isSampleData;
+            void mutate(
+              (current) => mapaeClient.setSampleMode(current, enable),
+              enable
+                ? locale === 'ko' ? '샘플 데모 데이터를 불러왔습니다' : 'Sample demo data loaded'
+                : locale === 'ko' ? '샘플 데이터를 비우고 내 워크스페이스로 돌아왔습니다' : 'Returned to your clean workspace',
+            );
+          }}
+        />
 
-        {view === 'overview' && <OverviewPage snapshot={snapshot} range={range} onActivity={openActivity} onNavigate={navigate} />}
+        {view === 'overview' && (
+          <OverviewPage
+            snapshot={snapshot}
+            range={range}
+            onActivity={openActivity}
+            onNavigate={navigate}
+            onViewMandate={openMandate}
+            onRunDemo={snapshot.env === 'Sandbox' ? () => runHumidifierDemo(false) : undefined}
+            busy={busy}
+          />
+        )}
         {view === 'activity' && (
           <ActivityPage
             snapshot={snapshot}
@@ -421,6 +468,7 @@ export function AppShell({
             filters={filters}
             onFiltersChange={setFilters}
             onViewMandate={openMandate}
+            onRunDemo={snapshot.env === 'Sandbox' ? () => runHumidifierDemo(false) : undefined}
             mutate={mutate}
             busy={busy}
           />

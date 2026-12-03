@@ -264,13 +264,24 @@ async function run() {
     await cdp.waitFor(`document.querySelector('[data-testid="landing-open-console"]')`, 'Landing 1440 reload');
     console.log(`[1b] Landing 375/390px zero overflow + Open Console right edge <= 390 (${landingMobileShot}) -> PASS`);
 
-    // 2. Open Console & verify document.title is per-view ('Overview — Mapae'), never clobbered by I18nProvider!
+    // 2. Open Console & verify clean default state (0 fake spend, 0 fake connected assistants, guided 3-step workflow!)
     await cdp.eval(`Array.from(document.querySelectorAll('header button')).find(b => b.innerText.includes('Open Console')).click()`);
-    await cdp.waitFor(`location.pathname === '/app' && document.body.innerText.includes('Settled spend')`, 'Console Overview load');
+    await cdp.waitFor(`location.pathname === '/app' && document.body.innerText.includes('Available pass allowance') && document.querySelector('[data-testid="guided-workflow"]')`, 'Console Overview clean load');
     const overviewTitle = await cdp.eval(`document.title`);
     assert.ok(overviewTitle.startsWith('Overview'), `Expected per-view title starting with Overview, got: ${overviewTitle}`);
-    await sleep(500);
-    console.log(`[2/14] Console Overview + Per-View Title ("${overviewTitle}") + Isolated Session Bootstrap -> PASS`);
+    const cleanAudit = await cdp.eval(`(() => {
+      const txt = document.body.innerText;
+      return {
+        hasFakeSpend: txt.includes('$1,219.77'),
+        hasZeroAllowance: txt.includes('$0.00'),
+        hasZeroConnected: txt.includes('0 / 10'),
+      };
+    })()`);
+    assert.equal(cleanAudit.hasFakeSpend, false, 'Clean workspace must NOT show fake $1,219.77 spend');
+    assert.equal(cleanAudit.hasZeroAllowance, true, 'Clean workspace must show $0.00 available pass allowance');
+    assert.equal(cleanAudit.hasZeroConnected, true, 'Clean workspace must show 0 / 10 connected assistants');
+    await sleep(400);
+    console.log(`[2/14] Console Clean Default ($0.00 allowance, 0/10 connected, 3-step guide) + Title ("${overviewTitle}") -> PASS`);
 
     // 2b. 390px Console: KPI #1 value (e.g. $1,219.77) never truncated
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -305,14 +316,14 @@ async function run() {
     await cdp.eval(`document.querySelector('dialog[open] button[aria-label="Close"]').click()`);
     await sleep(200);
 
-    // Click 'Run request' -> jump to Mandates -> Approve -> capture real one-time mpt_ token!
+    // Click 'Simulate request' -> jump to Mandates -> Approve -> capture real one-time mpt_ token!
     await cdp.eval(`(() => {
       const firstRow = document.querySelector('ul.divide-y > li');
-      const runBtn = Array.from(firstRow.querySelectorAll('button')).find(b => b.innerText.includes('Run request'));
-      if (!runBtn) throw new Error('Run request button not found');
+      const runBtn = firstRow.querySelector('[data-testid="simulate-request"]');
+      if (!runBtn) throw new Error('Simulate request button not found');
       runBtn.click();
     })()`);
-    await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('Merchant quote review')`, 'Run request -> Mandates');
+    await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('Merchant quote review')`, 'Simulate request -> Mandates');
 
     await cdp.eval(`(() => {
       const queue = document.querySelector('section[aria-labelledby="approval-queue"]');
@@ -377,7 +388,9 @@ async function run() {
     await cdp.waitFor(`document.querySelector('[role="status"]')?.innerText.includes('Mandate created')`, 'Mandate created toast');
     console.log('[4/14] New Mandate Dialog (input preserved across 4s poll) + Toast -> PASS');
 
-    // 5. Activity: Held filter -> Drawer 7-step trace -> Approve drift real EIP-712 settlement -> Reload Persistence
+    // 5. Opt-in Sample Demo toggle -> Activity Held filter -> Drawer 7-step trace -> Approve drift real EIP-712 settlement -> Reload Persistence
+    await cdp.eval(`document.querySelector('[data-testid="toggle-sample-mode"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="sample-data-pill"]')`, 'Sample demo enabled');
     await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Activity')).click()`);
     await cdp.waitFor(`location.pathname === '/app/activity' && document.body.innerText.includes('Dedicated Trace Add-on (Burst)')`, 'Activity view');
 
@@ -506,9 +519,17 @@ async function run() {
     })()`);
     await cdp.waitFor(`(() => {
       const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
-      return childRow && childRow.innerText.includes('Revoked')
-        && (childRow.innerText.includes('Sepolia · Simulated (Sandbox)') || childRow.innerText.includes('Sepolia · Mirrored'));
+      return childRow && childRow.innerText.includes('Revoked');
     })()`, 'CCIP Revoke cascaded to mp_94a2');
+    // Expand mp_94a2 row to verify CCIP details moved cleanly into progressive disclosure panel
+    await cdp.eval(`(() => {
+      const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
+      childRow.querySelector('button[aria-expanded]').click();
+    })()`);
+    await cdp.waitFor(`(() => {
+      const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
+      return childRow && (childRow.innerText.includes('Sepolia · Simulated (Sandbox)') || childRow.innerText.includes('Sepolia · Mirrored'));
+    })()`, 'Expanded mp_94a2 shows CCIP status');
     console.log('[8/14] Mandates mp_94a1 2-Step CCIP Revoke -> Cascaded to Manus Cue (mp_94a2) -> PASS');
 
     // 9. Cmd+K Keyboard Execution (type 'humid' + Enter -> Live Mission) + 2-Step Reset Confirmation
@@ -530,8 +551,8 @@ async function run() {
     await cdp.eval(`Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.innerText.includes('Reset workspace state')).click()`);
     await cdp.waitFor(`document.querySelector('dialog[open]')?.innerText.includes('Confirm reset')`, 'Reset 2-step confirmation prompt');
     await cdp.eval(`Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.innerText.includes('Confirm reset')).click()`);
-    await cdp.waitFor(`document.body.innerText.includes('Held · Drift')`, 'Workspace reset restored held drift');
-    console.log('[9/14] Cmd+K Keyboard Enter (Live Mission) + 2-Step Reset Confirmation -> PASS');
+    await cdp.waitFor(`document.body.innerText.includes('No payment activity recorded yet')`, 'Workspace reset restored clean empty state');
+    console.log('[9/14] Cmd+K Keyboard Enter (Live Mission) + 2-Step Clean Reset Confirmation -> PASS');
 
     // 10. (a) Sandbox honesty sweep: no fake on-chain claims anywhere in the Sandbox Console
     for (const view of ['/app', '/app/activity', '/app/mandates', '/app/wallets', '/app/connections']) {
@@ -679,8 +700,10 @@ async function run() {
       }
       assert.equal(postCloseRejected, true, 'Post-close mapae_pay was not rejected');
 
-      // The pass lives in Context D's (sandbox owner) workspace
+      // The pass lives in Context D's (sandbox owner) workspace under the "Pass Addresses" tab
       await pageD.send('Page.navigate', { url: `${BASE_URL}/app/wallets` });
+      await pageD.waitFor(`Array.from(document.querySelectorAll('[role="tab"]')).some(b => b.innerText.includes('Pass Addresses'))`, 'Wallets Pass Addresses tab');
+      await pageD.eval(`Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.innerText.includes('Pass Addresses')).click()`);
       await pageD.waitFor(`(() => {
         const sec = document.querySelector('[data-testid="scoped-passes"]');
         if (!sec) return false;
@@ -809,7 +832,7 @@ async function run() {
       mobile: true,
     });
     await cdp.send('Page.navigate', { url: `${BASE_URL}/app/mandates` });
-    await cdp.waitFor(`document.body.innerText.includes('CI GPU runners & audit feeds')`, 'Mobile Mandates load');
+    await cdp.waitFor(`document.body.innerText.includes('Active & Historical Mandates')`, 'Mobile Mandates load');
     await sleep(600);
     const mobileAudit = await cdp.eval(`(async () => {
       const regs = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistrations() : [];

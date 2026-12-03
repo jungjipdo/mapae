@@ -372,7 +372,7 @@ export async function handleMcpRpc(
           const assistantName =
             typeof args.assistantName === 'string' && args.assistantName.trim()
               ? args.assistantName.trim().slice(0, 80)
-              : 'Claude Duet';
+              : 'MCP Client';
           const category = assertAllowedCategory(
             typeof args.category === 'string' && args.category.trim() ? args.category.trim() : 'shopping',
           );

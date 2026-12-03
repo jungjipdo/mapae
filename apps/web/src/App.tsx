@@ -5,11 +5,11 @@ import { LandingPage } from './landing/LandingPage';
 import { AppShell } from './app/AppShell';
 import { ApprovePassPage, type ApproveRoute } from './app/ApprovePassPage';
 import { PairPage } from './app/PairPage';
-import { Loader2 } from 'lucide-react';
+import { Loader2, RefreshCw, WifiOff } from 'lucide-react';
 import { I18nProvider, useI18n } from './i18n';
 import { BrandMark } from './ui';
 
-const BOOTSTRAP_FALLBACK_MS = 2500;
+const BOOTSTRAP_FALLBACK_MS = 3500;
 
 /** Minimal console boot state: avoids flashing seeded sample mandates before Worker state loads. */
 function ConsoleBootLoading() {
@@ -22,6 +22,46 @@ function ConsoleBootLoading() {
           <Loader2 size={16} strokeWidth={1.75} className="motion-safe:animate-spin" aria-hidden="true" />
           {t.v2.common.loading}
         </span>
+      </div>
+    </div>
+  );
+}
+
+/** Fail-closed console state when the Worker workspace API is unreachable (never fabricates local sample figures). */
+function ConsoleUnavailable({ onRetry, onBackLanding }: { onRetry: () => void; onBackLanding: () => void }) {
+  const { locale } = useI18n();
+  const isKo = locale === 'ko';
+  return (
+    <div data-testid="console-offline" role="alert" className="grid min-h-dvh place-items-center bg-page px-4 text-ink">
+      <div className="w-full max-w-md rounded-[16px] border border-line bg-card p-6 text-center shadow-card">
+        <div className="mx-auto grid size-11 place-items-center rounded-[12px] bg-soft text-muted">
+          <WifiOff size={20} strokeWidth={1.75} aria-hidden="true" />
+        </div>
+        <h1 className="mt-4 text-[18px] font-semibold text-ink">
+          {isKo ? '워크스페이스 서버에 연결할 수 없습니다' : 'Unable to reach your Mapae workspace'}
+        </h1>
+        <p className="mt-1.5 text-[14px] leading-relaxed text-muted">
+          {isKo
+            ? '실제 결제 한도와 원장을 안전하게 불러오지 못해 콘솔을 열지 않았습니다. 잠시 후 다시 연결해 주세요.'
+            : 'Mapae does not fall back to local placeholder numbers when live workspace data is unavailable.'}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[10px] bg-ink px-4 text-[14px] font-medium text-card hover:opacity-90"
+          >
+            <RefreshCw size={14} strokeWidth={1.85} aria-hidden="true" />
+            <span>{isKo ? '다시 연결' : 'Retry connection'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBackLanding}
+            className="inline-flex h-10 items-center rounded-[10px] border border-line-strong bg-card px-4 text-[14px] font-medium text-ink hover:bg-soft"
+          >
+            {isKo ? '홈으로 돌아가기' : 'Back to home'}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -71,8 +111,10 @@ export function App() {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(INITIAL_SNAPSHOT);
-  // /app/* waits for the first Worker bootstrap to settle (or a safe fallback) before rendering the console
+  // /app/* waits for the first Worker bootstrap to settle and fails closed on API error (never shows fake local numbers)
   const [hydrated, setHydrated] = useState(false);
+  const [bootstrapFailed, setBootstrapFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const mutatingRef = useRef(false);
   const epochRef = useRef(0);
   const revisionRef = useRef(0);
@@ -96,18 +138,31 @@ export function App() {
   useEffect(() => {
     if (!consoleSurface) return;
     let active = true;
+    let settled = false;
     const capturedEpoch = epochRef.current;
     const fallback = window.setTimeout(() => {
-      if (active) setHydrated(true);
+      if (active && !settled) {
+        setBootstrapFailed(true);
+        setHydrated(true);
+      }
     }, BOOTSTRAP_FALLBACK_MS);
     mapaeClient
       .bootstrap()
       .then((live) => {
-        if (active && live) {
+        if (!active) return;
+        settled = true;
+        if (live) {
           applyRemoteSnapshot(live, capturedEpoch);
+          setBootstrapFailed(false);
+        } else {
+          setBootstrapFailed(true);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!active) return;
+        settled = true;
+        setBootstrapFailed(true);
+      })
       .finally(() => {
         window.clearTimeout(fallback);
         if (active) setHydrated(true);
@@ -116,7 +171,7 @@ export function App() {
       active = false;
       window.clearTimeout(fallback);
     };
-  }, [consoleSurface, applyRemoteSnapshot]);
+  }, [consoleSurface, applyRemoteSnapshot, retryNonce]);
 
   // Live background sync while viewing Console (epoch + revision guarded against stale poll overwrite!)
   useEffect(() => {
@@ -188,6 +243,15 @@ export function App() {
         />
       ) : !hydrated ? (
         <ConsoleBootLoading />
+      ) : bootstrapFailed ? (
+        <ConsoleUnavailable
+          onRetry={() => {
+            setBootstrapFailed(false);
+            setHydrated(false);
+            setRetryNonce((n) => n + 1);
+          }}
+          onBackLanding={() => navigate('landing', 'overview')}
+        />
       ) : (
         <AppShell
           view={route.view}

@@ -1,6 +1,6 @@
 export type AppView = 'overview' | 'activity' | 'mandates' | 'wallets' | 'connections';
 
-export type DateRangePreset = '24h' | '7d' | '30d';
+export type DateRangePreset = '24h' | '7d';
 
 export type EnvironmentTag = 'Live' | 'Sandbox';
 
@@ -15,7 +15,13 @@ export type WalletKind = 'EOA' | 'Safe Multisig' | 'Session Vault';
 
 export type MandateLifecycleStatus = 'pending' | 'active' | 'closed' | 'revoked' | 'expired';
 
-export type PaymentOutcome = 'settled' | 'auto_settled' | 'held_drift' | 'blocked_cap' | 'blocked_revoked';
+export type PaymentOutcome =
+  | 'settled'
+  | 'auto_settled'
+  | 'held_drift'
+  | 'blocked_cap'
+  | 'blocked_revoked'
+  | 'blocked_policy';
 
 export type CcipPropagationStatus = 'none' | 'in_transit' | 'mirrored' | 'simulated';
 
@@ -52,6 +58,7 @@ export interface AssistantConnection {
   surface: 'Remote MCP' | 'Plugin + SKILL' | 'REST OpenAPI' | 'Browser Pay' | 'Local npx';
   status: 'Connected' | 'Ready';
   tokenPreview: string | null;
+  activePasses?: number;
   calls24h: number;
   lastCallAt: string;
   scopes: string[];
@@ -106,6 +113,7 @@ export interface MandateItem {
   releasedAuthorityUsd?: number;
   /** True only when the Worker verified the owner's MapaeRegistry.issue() tx on HSK; false = recorded but unverified. */
   hskIssueTxVerified?: boolean;
+  origin?: 'real' | 'sample';
 }
 
 export type MandateAuthorityStatus = 'pending' | 'active' | 'sealed_closed' | 'sealed_revoked' | 'expired';
@@ -198,6 +206,7 @@ export interface ActivityRecord {
   hskAnchorTx: string | null;
   reason: string;
   hspSteps: HspStepTrace[];
+  origin?: 'real' | 'sample';
 }
 
 export interface DailySpendPoint {
@@ -239,6 +248,10 @@ export interface WorkspaceSnapshot {
   networkLabel: string;
   updatedAt: string;
   monthlyBudgetUsd: number;
+  availablePassAllowanceUsd?: number;
+  activePassCount?: number;
+  pendingApprovalCount?: number;
+  heldDriftCount?: number;
   dailySpend: DailySpendPoint[];
   heatmapDays: Array<{ short: string; day: string; iso: string }>;
   heatmapRows: HeatmapRow[];

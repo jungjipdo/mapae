@@ -155,6 +155,10 @@ function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot:
       </div>
       <div className="grid min-w-0 content-start gap-5 lg:col-span-7">
         <PassAuthorityDetails mandate={mandate} />
+        <div className="rounded-[12px] border border-line bg-card p-3.5">
+          <div className="text-[13px] font-medium text-muted">{t.mandates.ccipPropagation}</div>
+          <div className="mt-2"><Propagation mandate={mandate} /></div>
+        </div>
         <dl className="grid content-start grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-2">
           {details.map(([label, value]) => value ? (
             <div key={label} className="min-w-0">
@@ -356,7 +360,8 @@ function MandateAllowance({ mandate }: { mandate: MandateItem }) {
   const { capUsd, spentUsd, reservedUsd } = mandate;
   const spent = capUsd > 0 ? Math.min(100, Math.max(0, spentUsd / capUsd * 100)) : 0;
   const reserved = capUsd > 0 ? Math.min(100 - spent, Math.max(0, reservedUsd / capUsd * 100)) : 0;
-  const remaining = Math.max(0, capUsd - spentUsd - reservedUsd);
+  const isLivePass = mandate.status === 'active' || mandate.status === 'pending';
+  const remaining = isLivePass ? Math.max(0, Number((capUsd - spentUsd - reservedUsd).toFixed(2))) : 0;
   const breakdown = t.mandates.allowanceBreakdown(formatUsd(spentUsd), formatUsd(reservedUsd), formatUsd(remaining));
   return (
     <div className="min-w-0 space-y-1.5" title={breakdown} aria-label={breakdown}>
@@ -450,7 +455,7 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
     <div className="grid min-w-0 gap-5">
       {issuedHandoff && (
         <section
-          aria-label={locale === 'ko' ? '1회용 대리 토큰 발급됨' : 'One-time proxy token issued'}
+          aria-label={locale === 'ko' ? '미션 전용 대리 토큰 발급됨' : 'Task-scoped proxy token issued'}
           className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-money/35 bg-money/[0.06] px-4 py-3.5"
         >
           <div className="min-w-0">
@@ -458,8 +463,8 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
               <ShieldCheck size={16} strokeWidth={1.75} className="shrink-0 text-money" aria-hidden="true" />
               <span>
                 {locale === 'ko'
-                  ? `${issuedHandoff.assistantName} 1회용 대리 토큰 발급됨 (지갑 키 0개)`
-                  : `One-time proxy token issued for ${issuedHandoff.assistantName} (0 wallet keys)`}
+                  ? `${issuedHandoff.assistantName} 미션 전용 대리 토큰 발급됨 (1회 표시 · 지갑 키 0개)`
+                  : `Task-scoped proxy token issued for ${issuedHandoff.assistantName} (shown once · 0 wallet keys)`}
               </span>
             </div>
             <div className="mt-1 font-mono text-[13px] wrap-anywhere text-ink-2" data-issued-proxy-token={issuedHandoff.proxyToken}>
@@ -539,8 +544,8 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
             </button>
           )}
         </header>
-        <div className="hidden grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)_7.5rem] gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid">
-          <span>{t.mandates.mission}</span><span>{t.mandates.allowance}</span><span>{t.mandates.ccipPropagation}</span><span>{t.mandates.status}</span><span className="text-right">{t.mandates.action}</span>
+        <div className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_7.5rem] gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid">
+          <span>{t.mandates.mission}</span><span>{t.mandates.allowance}</span><span>{t.mandates.status}</span><span className="text-right">{t.mandates.action}</span>
         </div>
         <ul className="divide-y divide-line">
           {history.map(({ mandate, depth }) => {
@@ -548,7 +553,7 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
             const confirming = confirmRevokeId === mandate.id;
             return (
               <li key={mandate.id} id={`mandate-${mandate.id}`} className={open ? 'bg-soft/45' : undefined}>
-                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-4 px-4 py-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)_7.5rem] xl:items-center">
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-4 px-4 py-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_7.5rem] xl:items-center">
                   <div className="min-w-0" style={{ paddingInlineStart: `${Math.min(depth, 3)}rem` }}>
                     <button type="button" aria-expanded={open} onClick={() => toggle(mandate.id)} className="flex min-w-0 items-start gap-1.5 rounded-[6px] text-left text-[15px] font-medium hover:underline focus-visible:outline-2 focus-visible:outline-accent">
                       {open ? <ChevronDown size={16} strokeWidth={1.5} className="mt-1 shrink-0" aria-hidden="true" /> : <ChevronRight size={16} strokeWidth={1.5} className="mt-1 shrink-0" aria-hidden="true" />}
@@ -563,7 +568,6 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
                     </div>
                   </div>
                   <div className="order-3 xl:order-none"><MandateAllowance mandate={mandate} /></div>
-                  <div className="order-5 col-span-2 xl:order-none xl:col-span-1"><Propagation mandate={mandate} /></div>
                   <div className="order-2 min-w-0 justify-self-end text-right xl:order-none xl:justify-self-start xl:text-left">
                     <div>
                       <StatusChip
@@ -572,7 +576,7 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
                         icon={mandateStatusIcon(mandate.status)}
                       />
                     </div>
-                    <TokenBadge token={mandate.proxyTokenPreview} />
+                    {mandate.status === 'active' && <TokenBadge token={mandate.proxyTokenPreview} />}
                   </div>
                   <div className="order-4 justify-self-end xl:order-none">
                     {mandate.status === 'active' && (
@@ -604,7 +608,18 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy }: Man
               </li>
             );
           })}
-          {history.length === 0 && <li className="px-4 py-10 text-center text-[15px] text-muted">{t.mandates.noHistory}</li>}
+          {history.length === 0 && (
+            <li className="px-4 py-12 text-center">
+              <p className="text-[15px] font-medium text-ink">
+                {locale === 'ko' ? '발급된 결제 패스가 아직 없습니다' : 'No spending passes issued yet'}
+              </p>
+              <p className="mt-1 text-[13.5px] text-muted">
+                {locale === 'ko'
+                  ? 'AI 비서가 mapae_request로 승인을 요청하거나, 우측 상단 "+ 새 위임장"으로 미션 전용 패스를 바로 발급할 수 있습니다.'
+                  : 'Passes requested by your AI via mapae_request or created with "+ New mandate" appear here.'}
+              </p>
+            </li>
+          )}
         </ul>
       </section>
       {showNew && <NewMandateDialog snapshot={snapshot} mutate={mutate} busy={busy} close={() => setShowNew(false)} />}

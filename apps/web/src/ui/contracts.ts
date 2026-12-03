@@ -101,6 +101,7 @@ export function outcomeTone(outcome: PaymentOutcome): StatusChipProps['tone'] {
       return 'warn';
     case 'blocked_cap':
     case 'blocked_revoked':
+    case 'blocked_policy':
       return 'danger';
   }
 }
@@ -117,6 +118,8 @@ export function outcomeLabel(outcome: PaymentOutcome): string {
       return 'Blocked · Cap';
     case 'blocked_revoked':
       return 'Blocked · Revoked';
+    case 'blocked_policy':
+      return 'Blocked · Policy';
   }
 }
 
@@ -129,6 +132,7 @@ export function outcomeIcon(outcome: PaymentOutcome): StatusChipIcon {
     case 'held_drift':
       return 'held';
     case 'blocked_cap':
+    case 'blocked_policy':
       return 'blocked';
     case 'blocked_revoked':
       return 'revoked';

@@ -432,14 +432,25 @@ describe('Mapae E2E — Hardened Commercial Assistant Payment Lifecycle', () => 
     expect(wellKnownRes.status).toBe(200);
     expect(((await wellKnownRes.json()) as any).mcp.url).toBe('https://mapae.example.dev/mcp');
 
-    // 6. Reset restores pristine seeded workspace while keeping owner session valid
-    const resetRes = await app.request('https://mapae.example.dev/api/v1/workspace/reset', {
+    // 6. Reset (mode=sample) restores sample workspace; default reset restores clean empty workspace
+    const resetSampleRes = await app.request('https://mapae.example.dev/api/v1/workspace/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Mapae-Owner-Session': ownerSession },
+      body: JSON.stringify({ mode: 'sample' }),
+    });
+    expect(resetSampleRes.status).toBe(200);
+    const resetSampleJson = (await resetSampleRes.json()) as any;
+    expect(resetSampleJson.workspace.mandates.find((m: any) => m.id === pendingId).status).toBe('pending');
+
+    const resetCleanRes = await app.request('https://mapae.example.dev/api/v1/workspace/reset', {
       method: 'POST',
       headers: { 'X-Mapae-Owner-Session': ownerSession },
     });
-    expect(resetRes.status).toBe(200);
-    const resetJson = (await resetRes.json()) as any;
-    expect(resetJson.workspace.mandates.find((m: any) => m.id === pendingId).status).toBe('pending');
+    expect(resetCleanRes.status).toBe(200);
+    const resetCleanJson = (await resetCleanRes.json()) as any;
+    expect(resetCleanJson.workspace.mandates).toHaveLength(0);
+    expect(resetCleanJson.workspace.activities).toHaveLength(0);
+    expect(resetCleanJson.workspace.isSampleData).toBe(false);
   });
 
   it('enforces adversarial guards: concurrent cap race, depth=4 cap, unknown SKU, immutable drift terms, standby rail, idempotent 402, MCP batch/validation, and CSV formula injection', async () => {
@@ -1181,7 +1192,7 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(decision.mapae.budgetUsdcMicros).toBe('120000000');
     expect(decision.mapae.ownerWalletAddress).toBe(ownerWalletAddress);
     expect(decision.workspace.workspaceId).toBe(owner.workspaceId);
-    expect(decision.workspace.isSampleData).toBe(true);
+    expect(decision.workspace.isSampleData).toBe(false);
     expect(decision.workspace.networkLabel).toBe('HSK Testnet 133 · Sandbox');
 
     const replayDecision = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
@@ -2059,5 +2070,234 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     });
     expect(fundRes.status).toBe(403);
     expect(((await fundRes.json()) as any).error).toBe('FUND_FORBIDDEN_IN_LIVE_MODE');
+  });
+
+  it('enforces strict data truth: clean default workspace (0 fake connections/calls/spend) + non-destructive sample toggle', async () => {
+    // 1. Fresh Sandbox & fresh LIVE workspaces MUST have 0 fake connected assistants, 0 calls, 0 active tokens, 0 spend!
+    const cluster = createLocalMapaeCluster({ origin: ORIGIN, mode: 'SANDBOX', network: 'mainnet' });
+    const owner = await bootstrapOwner(cluster);
+    const wsRes = await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } });
+    expect(wsRes.status).toBe(200);
+    const ws = ((await wsRes.json()) as any).workspace;
+    expect(ws.isSampleData).toBe(false);
+    expect(ws.mandates).toHaveLength(0);
+    expect(ws.activities).toHaveLength(0);
+    expect(ws.availablePassAllowanceUsd).toBe(0);
+    expect(ws.activePassCount).toBe(0);
+    expect(ws.connections.filter((c: any) => c.status === 'Connected')).toHaveLength(0);
+    expect(ws.connections.reduce((s: number, c: any) => s + c.calls24h, 0)).toBe(0);
+    expect(ws.connections.filter((c: any) => Boolean(c.tokenPreview))).toHaveLength(0);
+    expect(ws.wallets.find((w: any) => w.id === 'w-safe-hsk').chainId).toBe(177);
+    expect(ws.heatmapRows).toHaveLength(0);
+    expect(ws.rails.every((r: any) => r.calls === 0 && r.p50LatencyMs === 0 && r.successRate === 0)).toBe(true);
+
+    // 1b. Guided humidifier mission works cleanly on a Clean Workspace (no orphan mandate, real settled + cap block receipts!)
+    const missionRes = await cluster.request('/api/v1/scenario/humidifier', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+    });
+    expect(missionRes.status).toBe(200);
+    const missionJson = (await missionRes.json()) as any;
+    expect(missionJson.receipts).toHaveLength(5);
+    expect(missionJson.workspace.activities).toHaveLength(5);
+    expect(missionJson.workspace.activePassCount).toBe(1);
+    expect(missionJson.workspace.availablePassAllowanceUsd).toBe(7.83);
+    expect(missionJson.workspace.connections.filter((c: any) => c.status === 'Connected')).toHaveLength(0);
+
+    // 1c. Approving a sample drift hold and turning Sample Mode OFF MUST NOT leak a connected assistant to the real workspace!
+    await cluster.request('/api/v1/workspace/sample', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ enabled: true }),
+    });
+    const driftApproveRes = await cluster.request('/api/v1/activities/act-104/approve-drift', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+    });
+    expect(driftApproveRes.status).toBe(200);
+    const afterSampleOffRes = await cluster.request('/api/v1/workspace/sample', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ enabled: false }),
+    });
+    const wsAfterSampleDrift = ((await afterSampleOffRes.json()) as any).workspace;
+    expect(wsAfterSampleDrift.connections.filter((c: any) => c.status === 'Connected')).toHaveLength(0);
+    expect(wsAfterSampleDrift.connections.reduce((s: number, c: any) => s + c.calls24h, 0)).toBe(0);
+
+    // Reset cleanly back to 0 before checking step 2
+    await cluster.request('/api/v1/workspace/reset', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+    });
+
+    // 2. Browser-simulated request does NOT fabricate an MCP connection!
+    const simRes = await cluster.request(`/mcp?ws=${owner.workspaceId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Mapae-Simulated-Request': '1' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'mapae_request', arguments: { assistantName: 'OpenAI dots', task: 'Browser sim check', capUsd: 50 } },
+      }),
+    });
+    expect(simRes.status).toBe(200);
+    const wsAfterSim = ((await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).json()) as any).workspace;
+    expect(wsAfterSim.connections.find((c: any) => c.id === 'conn-openai-dots').status).toBe('Ready');
+    expect(wsAfterSim.connections.find((c: any) => c.id === 'conn-openai-dots').calls24h).toBe(0);
+
+    // 2b. MCP initialize attributes ChatGPT/Codex to conn-openai-dots and unknown clients to conn-custom (NEVER Claude Duet!)
+    await cluster.request(`/mcp?ws=${owner.workspaceId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'initialize',
+        params: { clientInfo: { name: 'Codex CLI', version: '1.0' } },
+      }),
+    });
+    await cluster.request(`/mcp?ws=${owner.workspaceId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'initialize',
+        params: { clientInfo: { name: 'Acme Custom Agent', version: '1.0' } },
+      }),
+    });
+    await cluster.request(`/mcp?ws=${owner.workspaceId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'initialize',
+        params: { clientInfo: { name: 'claude-code', version: '1.0' } },
+      }),
+    });
+    const wsAfterInit = ((await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).json()) as any).workspace;
+    expect(wsAfterInit.connections.find((c: any) => c.id === 'conn-openai-dots').status).toBe('Connected');
+    expect(wsAfterInit.connections.find((c: any) => c.id === 'conn-claude-code').status).toBe('Connected');
+    expect(wsAfterInit.connections.find((c: any) => c.id === 'conn-claude-duet').status).toBe('Ready');
+    expect(wsAfterInit.connections.find((c: any) => c.id === 'conn-custom').status).toBe('Connected');
+
+    // 3. Real MCP request from Claude Duet marks Claude Duet as Connected, and approving updates real availablePassAllowanceUsd!
+    const mcpRes = await cluster.request(`/mcp?ws=${owner.workspaceId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'mapae_request', arguments: { assistantName: 'Claude Duet', task: 'Real humidifier buy', capUsd: 120 } },
+      }),
+    });
+    expect(mcpRes.status).toBe(200);
+    const realMandateId = ((await mcpRes.json()) as any).result.structuredContent.mandateId;
+
+    const approveRes = await cluster.request(`/api/v1/mapae/${realMandateId}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ capUsd: 120 }),
+    });
+    expect(approveRes.status).toBe(200);
+    const wsApproved = ((await approveRes.json()) as any).workspace;
+    expect(wsApproved.connections.find((c: any) => c.id === 'conn-claude-duet').status).toBe('Connected');
+    expect(wsApproved.activePassCount).toBe(1);
+    expect(wsApproved.availablePassAllowanceUsd).toBe(120);
+
+    // 4. Enabling Sample Mode enforces STRICT single-origin isolation (ONLY sample records shown, zero mixing with real records!)
+    //    and disabling Sample restores the user's real pass completely untouched!
+    const sampleOn = await cluster.request('/api/v1/workspace/sample', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(sampleOn.status).toBe(200);
+    const wsSampleOn = ((await sampleOn.json()) as any).workspace;
+    expect(wsSampleOn.isSampleData).toBe(true);
+    expect(wsSampleOn.mandates.every((m: any) => m.origin === 'sample')).toBe(true);
+    expect(wsSampleOn.activities.every((a: any) => a.origin === 'sample')).toBe(true);
+    expect(wsSampleOn.mandates.some((m: any) => m.id === realMandateId)).toBe(false);
+    expect(wsSampleOn.mandates.some((m: any) => m.shortId === 'mp_94a1')).toBe(true);
+    expect(wsSampleOn.connections.find((c: any) => c.id === 'conn-custom')).toBeUndefined();
+
+    const sampleOff = await cluster.request('/api/v1/workspace/sample', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(sampleOff.status).toBe(200);
+    const wsSampleOff = ((await sampleOff.json()) as any).workspace;
+    expect(wsSampleOff.isSampleData).toBe(false);
+    expect(wsSampleOff.mandates.every((m: any) => m.origin === 'real')).toBe(true);
+    expect(wsSampleOff.mandates.some((m: any) => m.id === realMandateId)).toBe(true);
+    expect(wsSampleOff.mandates.some((m: any) => m.shortId === 'mp_94a1')).toBe(false);
+    expect(wsSampleOff.activePassCount).toBe(1);
+    expect(wsSampleOff.availablePassAllowanceUsd).toBe(120);
+
+    // 4a. Creating a new mandate from owner Console while Sample Mode is ON MUST exit Sample Mode immediately so the new pass is visible!
+    await cluster.request('/api/v1/workspace/sample', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ enabled: true }),
+    });
+    const createdDuringSample = await cluster.request('/api/v1/mapae', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ assistantName: 'Claude Duet', task: 'Created from sample view', capUsd: 55, walletId: 'w-eoa-sepolia' }),
+    });
+    expect(createdDuringSample.status).toBe(201);
+    const createdDuringSampleJson = (await createdDuringSample.json()) as any;
+    expect(createdDuringSampleJson.workspace.isSampleData).toBe(false);
+    expect(createdDuringSampleJson.workspace.mandates.some((m: any) => m.id === createdDuringSampleJson.mapae.mandateId)).toBe(true);
+
+    // 4b. Effective expiry: once a pass's expiresAt is in the past, snapshot MUST project status='expired', allowance=0, tokenPreview=null!
+    const runtime = cluster.getRuntime(owner.workspaceId)!;
+    const snapBeforeExp = runtime.engine.snapshot();
+    snapBeforeExp.mapaes[realMandateId].expiresAt = new Date(Date.now() - 60_000).toISOString();
+    runtime.engine.replaceState(snapBeforeExp);
+    const wsExpired = ((await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).json()) as any).workspace;
+    const expMandate = wsExpired.mandates.find((m: any) => m.id === realMandateId);
+    expect(expMandate.status).toBe('expired');
+    expect(expMandate.proxyTokenPreview).toBeNull();
+    expect(wsExpired.activePassCount).toBe(0);
+    expect(wsExpired.availablePassAllowanceUsd).toBe(0);
+    expect(wsExpired.connections.find((c: any) => c.id === 'conn-claude-duet').tokenPreview).toBeNull();
+
+    // 4c. Policy blocks (e.g., InsufficientWalletBalance -> blocked_scope) map to outcome='blocked_policy', NOT 'blocked_cap'!
+    const lowBalRuntime = createLocalMapaeCluster({ origin: ORIGIN, mode: 'SANDBOX', network: 'mainnet' });
+    const lowOwner = await bootstrapOwner(lowBalRuntime);
+    const lowRt = lowBalRuntime.getRuntime(lowOwner.workspaceId)!;
+    lowRt.workspaceStore.snapshot().wallets[0].balanceUsd = 0.05;
+    const lowMissionRes = await lowBalRuntime.request('/api/v1/scenario/humidifier', {
+      method: 'POST',
+      headers: { Cookie: lowOwner.cookie, 'X-Mapae-Owner-Session': lowOwner.ownerSessionToken },
+    });
+    expect(lowMissionRes.status).toBe(200);
+    const lowWs = ((await lowMissionRes.json()) as any).workspace;
+    expect(lowWs.activities.filter((a: any) => a.outcome === 'auto_settled')).toHaveLength(1);
+    expect(lowWs.activities.filter((a: any) => a.outcome === 'blocked_policy')).toHaveLength(4);
+    expect(lowWs.activities.filter((a: any) => a.outcome === 'blocked_cap')).toHaveLength(0);
+
+    // 5. Empty LIVE mode also has 0 connected assistants, 0 calls, 0 active tokens, and rejects /workspace/sample with 403
+    const liveHsp = new HspAdapter({ mode: 'LIVE', mcpUrl: 'https://mcp-qa.hashkeymerchant.com/', signerPrivateKey: TEST_KEY, chainId: 177 });
+    const liveStore = new WorkspaceStore(
+      (await import('../src/workspace-store.js')).createEmptyWorkspaceStoreState('LIVE', 'mainnet'),
+    );
+    const liveEngine = new MapaeEngine(liveHsp);
+    const liveApp = createAppWithEngine(liveEngine, 'mainnet', { workspaceStore: liveStore });
+    const liveToken = ((await (await liveApp.request('/api/v1/owner/session', { method: 'POST' })).json()) as any).ownerSessionToken;
+    const liveWs = ((await (await liveApp.request('/api/v1/workspace')).json()) as any).workspace;
+    expect(liveWs.connections.filter((c: any) => c.status === 'Connected')).toHaveLength(0);
+    expect(liveWs.connections.reduce((s: number, c: any) => s + c.calls24h, 0)).toBe(0);
+    const liveSampleRes = await liveApp.request('/api/v1/workspace/sample', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Mapae-Owner-Session': liveToken },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(liveSampleRes.status).toBe(403);
   });
 });

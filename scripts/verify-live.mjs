@@ -212,7 +212,12 @@ async function run() {
   assert.equal(priceHookBlocked.status, 403, 'Public deployment must disable /merchants/homecraft/update-price (403)');
 
   const wsBoot = await (await fetch(`${BASE}/api/v1/workspace`, { headers: { Cookie: ownerA.cookieHeader } })).json();
-  assert.ok(wsBoot.workspace.mandates.length >= 5);
+  assert.equal(wsBoot.workspace.mandates.length, 0, 'Fresh workspace must start clean with 0 fake passes');
+  assert.equal(wsBoot.workspace.activities.length, 0, 'Fresh workspace must start clean with 0 fake activities');
+  assert.equal(wsBoot.workspace.isSampleData, false, 'Fresh workspace must not be sample data');
+  assert.equal(wsBoot.workspace.availablePassAllowanceUsd, 0, 'Fresh workspace allowance must be $0.00');
+  assert.equal(wsBoot.workspace.connections.filter((c) => c.status === 'Connected').length, 0, 'Fresh workspace must have 0 connected assistants');
+  assert.equal(wsBoot.workspace.connections.reduce((s, c) => s + c.calls24h, 0), 0, 'Fresh workspace must have 0 fake 24h calls');
   assert.equal(wsBoot.workspace.workspaceId, WS_A);
   assert.ok(wsBoot.workspace.connections[0].configSnippet.includes(`${BASE}/mcp?ws=${WS_A}`));
   assert.ok(!JSON.stringify(wsBoot).includes('ownc_'), 'Owner cookie secret must never appear in workspace JSON');
@@ -348,7 +353,17 @@ async function run() {
     mcp.close();
   }
 
-  // 7. Real EIP-712 Drift Settlement + Durable Object Wallet/Rail Persistence + Revision Increment
+  // 7. Opt-in Sample Mode (non-destructive) -> Real EIP-712 Drift Settlement + Durable Object Wallet/Rail Persistence + Revision Increment
+  const sampleOnRes = await fetch(`${BASE}/api/v1/workspace/sample`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: ownerA.cookieHeader,
+      'X-Mapae-Owner-Session': ownerA.ownerSessionToken,
+    },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(sampleOnRes.status, 200);
   const driftRes = await fetch(`${BASE}/api/v1/activities/act-104/approve-drift`, {
     method: 'POST',
     headers: { Cookie: ownerA.cookieHeader, 'X-Mapae-Owner-Session': ownerA.ownerSessionToken },

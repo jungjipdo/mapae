@@ -52,6 +52,7 @@ export interface WorkspaceConnection {
   surface: 'Remote MCP' | 'Plugin + SKILL' | 'REST OpenAPI' | 'Browser Pay' | 'Local npx';
   status: 'Connected' | 'Ready';
   tokenPreview: string | null;
+  activePasses?: number;
   calls24h: number;
   lastCallAt: string;
   scopes: string[];
@@ -106,6 +107,8 @@ export interface WorkspaceMandate {
   /** Unused cap authority (USD) released & sealed at close / revoke (0 while pending / active) */
   releasedAuthorityUsd?: number;
   hskIssueTxVerified?: boolean;
+  /** Data provenance: 'real' = created by owner/assistant; 'sample' = opt-in Sandbox demo dataset */
+  origin?: 'real' | 'sample';
 }
 
 export interface WorkspaceActivity {
@@ -122,7 +125,7 @@ export interface WorkspaceActivity {
   asset: 'USDC' | 'USDT';
   amountUsd: number;
   quotedUsd: number;
-  outcome: 'settled' | 'auto_settled' | 'held_drift' | 'blocked_cap' | 'blocked_revoked';
+  outcome: 'settled' | 'auto_settled' | 'held_drift' | 'blocked_cap' | 'blocked_revoked' | 'blocked_policy';
   env: 'Live' | 'Sandbox';
   orderId: string;
   eip712Digest: string | null;
@@ -130,6 +133,8 @@ export interface WorkspaceActivity {
   hskAnchorTx: string | null;
   reason: string;
   hspSteps: WorkspaceHspStep[];
+  /** Data provenance: 'real' = created by owner/assistant; 'sample' = opt-in Sandbox demo dataset */
+  origin?: 'real' | 'sample';
 }
 
 export interface WorkspaceMandateMeta {
@@ -158,6 +163,8 @@ export interface WorkspaceStoreState {
   mandateMeta: Record<string, WorkspaceMandateMeta>;
   resolvedSeedOrders: Record<string, boolean>;
   connectionExtraCalls: Record<string, { calls: number; lastCallIso: string }>;
+  /** Real per-call ISO timestamps recorded from actual MCP / API assistant invocations */
+  connectionCallTimestamps?: Record<string, string[]>;
 }
 
 export interface WorkspaceOnchainInfo {
@@ -180,6 +187,14 @@ export interface WorkspaceSnapshotPayload {
   isSampleData: boolean;
   updatedAt: string;
   monthlyBudgetUsd: number;
+  /** Exact remaining USD allowance currently spendable across active passes (capped by connected pool balance) */
+  availablePassAllowanceUsd: number;
+  /** Exact count of currently active passes */
+  activePassCount: number;
+  /** Exact count of pending pass approvals waiting for owner decision */
+  pendingApprovalCount: number;
+  /** Exact count of held price-drift orders waiting for owner decision */
+  heldDriftCount: number;
   dailySpend: Array<{
     date: string;
     label: string;
@@ -220,15 +235,13 @@ const CANONICAL_IDS = {
   grokRevoked: '0x94a1f82e3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c40005',
 } as const;
 
+export const CANONICAL_SAMPLE_IDS = new Set<string>(Object.values(CANONICAL_IDS));
+
 interface ConnectionTemplate {
   id: string;
   name: string;
   vendor: string;
   surface: WorkspaceConnection['surface'];
-  defaultConnected: boolean;
-  defaultTokenPreview: string | null;
-  baseCalls24h: number;
-  baseLastCallAt: string;
   scopes: string[];
   buildSnippet: (origin: string) => string;
 }
@@ -239,10 +252,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Claude Duet',
     vendor: 'Anthropic',
     surface: 'Remote MCP',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_7f2a••••91c4',
-    baseCalls24h: 48,
-    baseLastCallAt: '2m ago',
     scopes: ['Commerce', 'Data API'],
     buildSnippet: (origin) =>
       `"mcpServers": {\n  "mapae": {\n    "type": "http",\n    "url": "${origin}/mcp"\n  }\n}`,
@@ -252,10 +261,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'OpenAI dots',
     vendor: 'OpenAI',
     surface: 'Remote MCP',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_9c12••••6b30',
-    baseCalls24h: 34,
-    baseLastCallAt: '11m ago',
     scopes: ['Cloud', 'Data API'],
     buildSnippet: (origin) =>
       `"mcpServers": {\n  "mapae": {\n    "type": "http",\n    "url": "${origin}/mcp"\n  }\n}`,
@@ -265,10 +270,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Perplexity Computer',
     vendor: 'Perplexity',
     surface: 'Plugin + SKILL',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_4d8b••••10e7',
-    baseCalls24h: 29,
-    baseLastCallAt: '18m ago',
     scopes: ['Cloud', 'Data API'],
     buildSnippet: (origin) => `MCP Endpoint: ${origin}/mcp\nSkill URL: ${origin}/plugin/SKILL.md`,
   },
@@ -277,10 +278,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Gemini Spark',
     vendor: 'Google',
     surface: 'Browser Pay',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_6a31••••82f1',
-    baseCalls24h: 22,
-    baseLastCallAt: '31m ago',
     scopes: ['Commerce', 'Data API'],
     buildSnippet: (origin) =>
       `<button data-mapae-merchant="homecraft" data-mapae-sku="hc-mist-400" data-mapae-endpoint="${origin}">\n  Pay with Mapae\n</button>`,
@@ -290,10 +287,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Grok Bot',
     vendor: 'xAI',
     surface: 'Remote MCP',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_revk••••0012',
-    baseCalls24h: 16,
-    baseLastCallAt: '1h ago',
     scopes: ['Data API', 'Commerce'],
     buildSnippet: (origin) => `MCP Endpoint: ${origin}/mcp\nSkill URL: ${origin}/plugin/SKILL.md`,
   },
@@ -302,10 +295,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Meta Muse',
     vendor: 'Meta',
     surface: 'Browser Pay',
-    defaultConnected: false,
-    defaultTokenPreview: null,
-    baseCalls24h: 0,
-    baseLastCallAt: 'Not called',
     scopes: ['Commerce', 'Subscriptions'],
     buildSnippet: (origin) => `MCP Endpoint: ${origin}/mcp\nOpenAPI: ${origin}/plugin/openapi.json`,
   },
@@ -314,10 +303,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Pickle',
     vendor: 'Pickle',
     surface: 'Plugin + SKILL',
-    defaultConnected: false,
-    defaultTokenPreview: null,
-    baseCalls24h: 0,
-    baseLastCallAt: 'Not called',
     scopes: ['Commerce', 'Data API'],
     buildSnippet: (origin) => `Skill URL: ${origin}/plugin/SKILL.md\nManifest: ${origin}/plugin/manifest.json`,
   },
@@ -326,10 +311,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Manus Cue',
     vendor: 'Manus',
     surface: 'REST OpenAPI',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_2b19••••40a1',
-    baseCalls24h: 14,
-    baseLastCallAt: '5m ago',
     scopes: ['Data API', 'Commerce'],
     buildSnippet: (origin) =>
       `curl -X POST ${origin}/api/v1/mapae \\\n  -H "Content-Type: application/json" \\\n  -d '{"assistantName":"Manus Cue","task":"Research lookups","capUsd":25}'`,
@@ -339,10 +320,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Cursor',
     vendor: 'Anysphere',
     surface: 'Local npx',
-    defaultConnected: true,
-    defaultTokenPreview: 'mpt_5e09••••3a18',
-    baseCalls24h: 12,
-    baseLastCallAt: '2h ago',
     scopes: ['Cloud', 'Data API'],
     buildSnippet: (origin) =>
       `"mcpServers": {\n  "mapae": {\n    "command": "npx",\n    "args": ["-y", "mapae-mcp"],\n    "env": { "MAPAE_MCP_URL": "${origin}/mcp" }\n  }\n}`,
@@ -352,10 +329,6 @@ const CONNECTION_TEMPLATES: readonly ConnectionTemplate[] = [
     name: 'Claude Code',
     vendor: 'Anthropic',
     surface: 'Plugin + SKILL',
-    defaultConnected: false,
-    defaultTokenPreview: null,
-    baseCalls24h: 0,
-    baseLastCallAt: 'Not called',
     scopes: ['Cloud', 'Data API'],
     buildSnippet: (origin) =>
       `claude mcp add --transport http mapae ${origin}/mcp\n# Skill: ${origin}/plugin/SKILL.md`,
@@ -370,7 +343,41 @@ const BASE_RAIL_CONFIGS: readonly Omit<WorkspaceRailMetric, 'volumeUsd' | 'calls
   { id: 'rail-ccip', rail: 'Chainlink CCIP', protocolLayer: 'Chainlink CCIP', p50LatencyMs: 1420 },
 ];
 
-export function createInitialWallets(): WorkspaceWallet[] {
+export function createInitialWallets(
+  network: 'mainnet' | 'testnet' = 'mainnet',
+  includeSamplePools = false,
+): WorkspaceWallet[] {
+  const hskChainId = network === 'mainnet' ? 177 : 133;
+  if (!includeSamplePools) {
+    return [
+      {
+        id: 'w-safe-hsk',
+        label: 'Sandbox Policy Pool',
+        kind: 'Safe Multisig',
+        address: '0x8432…0b00',
+        chainName: 'HashKey Chain',
+        chainId: hskChainId,
+        asset: 'USDC',
+        balanceUsd: 2000.0,
+        reservedUsd: 0,
+        supportedRails: ['HSP Stablecoin', 'EIP-3009 Gasless', 'HTTP 402', 'Standing Mandate', 'Chainlink CCIP'],
+        connected: true,
+      },
+      {
+        id: 'w-base-reserve',
+        label: 'Base Settlement Pool',
+        kind: 'Safe Multisig',
+        address: '0x90F7…b906',
+        chainName: 'Base Sepolia',
+        chainId: 84532,
+        asset: 'USDC',
+        balanceUsd: 2150.0,
+        reservedUsd: 0,
+        supportedRails: ['EIP-3009 Gasless', 'Chainlink CCIP'],
+        connected: false,
+      },
+    ];
+  }
   return [
     {
       id: 'w-safe-hsk',
@@ -378,7 +385,7 @@ export function createInitialWallets(): WorkspaceWallet[] {
       kind: 'Safe Multisig',
       address: '0x8432…0b00',
       chainName: 'HashKey Chain',
-      chainId: 133,
+      chainId: hskChainId,
       asset: 'USDC',
       balanceUsd: 4820.5,
       reservedUsd: 640.0,
@@ -391,7 +398,7 @@ export function createInitialWallets(): WorkspaceWallet[] {
       kind: 'Session Vault',
       address: '0x7099…79C8',
       chainName: 'HashKey Chain',
-      chainId: 133,
+      chainId: hskChainId,
       asset: 'USDT',
       balanceUsd: 1290.0,
       reservedUsd: 248.0,
@@ -427,11 +434,14 @@ export function createInitialWallets(): WorkspaceWallet[] {
   ];
 }
 
-export function createEmptyWorkspaceStoreState(mode: 'SANDBOX' | 'LIVE' = 'SANDBOX'): WorkspaceStoreState {
+export function createEmptyWorkspaceStoreState(
+  mode: 'SANDBOX' | 'LIVE' = 'SANDBOX',
+  network: 'mainnet' | 'testnet' = 'mainnet',
+): WorkspaceStoreState {
   const wallets =
     mode === 'LIVE'
-      ? createInitialWallets().map((w) => ({ ...w, balanceUsd: 0, reservedUsd: 0, connected: false }))
-      : createInitialWallets();
+      ? createInitialWallets(network, false).map((w) => ({ ...w, balanceUsd: 0, reservedUsd: 0, connected: false }))
+      : createInitialWallets(network, false);
   return {
     seeded: false,
     workspaceRevision: 1,
@@ -448,6 +458,7 @@ export function createEmptyWorkspaceStoreState(mode: 'SANDBOX' | 'LIVE' = 'SANDB
     mandateMeta: {},
     resolvedSeedOrders: {},
     connectionExtraCalls: {},
+    connectionCallTimestamps: {},
   };
 }
 
@@ -506,6 +517,7 @@ function toHonestSampleActivity(a: WorkspaceActivity): WorkspaceActivity {
     .replace(/\s*·\s*Mirrored on Sepolia/gi, ' · CCIP simulated');
   return {
     ...a,
+    origin: 'sample',
     settlementTx: null,
     hskAnchorTx: null,
     reason: /\(sandbox sample\)$/.test(reason) ? reason : `${reason} (sandbox sample)`,
@@ -998,7 +1010,10 @@ function buildRawSeededActivities(days: RollingDay[], envTag: 'Live' | 'Sandbox'
   ];
 }
 
-export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
+export function createSeededEngineAndWorkspace(
+  existingOwnerToken?: string,
+  network: 'mainnet' | 'testnet' = 'mainnet',
+): {
   engineState: MapaeEngineState;
   workspaceState: WorkspaceStoreState;
 } {
@@ -1160,7 +1175,8 @@ export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
     mode: 'SANDBOX',
   };
 
-  const workspaceState = createEmptyWorkspaceStoreState();
+  const workspaceState = createEmptyWorkspaceStoreState('SANDBOX', network);
+  workspaceState.wallets = createInitialWallets(network, true);
   workspaceState.seeded = true;
   workspaceState.mandateMeta = {
     [CANONICAL_IDS.claudeHumidifier]: {
@@ -1214,17 +1230,21 @@ function resolveAssistantId(assistantName: string): string {
   const lower = assistantName.toLowerCase();
   const exact = CONNECTION_TEMPLATES.find((c) => c.name.toLowerCase() === lower);
   if (exact) return exact.id;
-  if (lower.includes('claude code')) return 'conn-claude-code';
+  if (lower.includes('claude code') || lower.includes('claude-code') || lower.includes('claude_code')) {
+    return 'conn-claude-code';
+  }
   if (lower.includes('claude')) return 'conn-claude-duet';
-  if (lower.includes('openai') || lower.includes('dots')) return 'conn-openai-dots';
-  if (lower.includes('perplexity') || lower.includes('computer')) return 'conn-perplexity-computer';
-  if (lower.includes('gemini') || lower.includes('spark')) return 'conn-gemini-spark';
+  if (lower.includes('openai') || /\bdots\b/.test(lower) || lower.includes('chatgpt') || lower.includes('codex')) {
+    return 'conn-openai-dots';
+  }
+  if (lower.includes('perplexity')) return 'conn-perplexity-computer';
+  if (lower.includes('gemini') || /\bspark\b/.test(lower)) return 'conn-gemini-spark';
   if (lower.includes('grok')) return 'conn-grok-bot';
-  if (lower.includes('meta') || lower.includes('muse')) return 'conn-meta-muse';
+  if (lower.includes('meta muse') || /\bmeta\b/.test(lower)) return 'conn-meta-muse';
   if (lower.includes('pickle')) return 'conn-pickle';
-  if (lower.includes('manus') || lower.includes('cue')) return 'conn-manus-cue';
+  if (lower.includes('manus')) return 'conn-manus-cue';
   if (lower.includes('cursor')) return 'conn-cursor';
-  return 'conn-claude-duet';
+  return 'conn-custom';
 }
 
 function mapCategoryLabel(raw: string): WorkspaceActivity['category'] {
@@ -1248,7 +1268,8 @@ function mapOutcomeForReceipt(d: PaymentReceipt['decision']): WorkspaceActivity[
   if (d === 'auto_settled') return 'auto_settled';
   if (d === 'held_price_drift') return 'held_drift';
   if (d === 'blocked_revoked') return 'blocked_revoked';
-  return 'blocked_cap';
+  if (d === 'blocked_exceeds_cap') return 'blocked_cap';
+  return 'blocked_policy';
 }
 
 function mapStatusForMandate(s: MapaePublicView['status']): WorkspaceMandate['status'] {
@@ -1283,7 +1304,7 @@ function formatRelativeFromIso(iso: string): string {
 function receiptToActivity(r: PaymentReceipt, engine: MapaeEngine, envTag: 'Live' | 'Sandbox'): WorkspaceActivity {
   const mapae = engine.snapshot().mapaes[r.mandateId];
   const quote = engine.snapshot().quotes[r.orderId];
-  const assistantName = mapae?.assistantName ?? 'Claude Duet';
+  const assistantName = mapae?.assistantName ?? 'MCP Client';
   const amountUsd = microsToUsd(r.amountUsdcMicros);
   const quotedUsd = quote ? microsToUsd(quote.amountUsdcMicros) : amountUsd;
   const asset: 'USDC' | 'USDT' = r.merchantId === 'drpc' ? 'USDT' : 'USDC';
@@ -1316,6 +1337,7 @@ function receiptToActivity(r: PaymentReceipt, engine: MapaeEngine, envTag: 'Live
     hskAnchorTx: r.hskAnchorTxHash ?? null,
     reason: r.reason.replace(/\.$/, ''),
     hspSteps,
+    origin: CANONICAL_SAMPLE_IDS.has(r.mandateId) ? 'sample' : 'real',
   };
 }
 
@@ -1411,7 +1433,7 @@ export class WorkspaceStore {
   ): void {
     const prev = this.state.mandateMeta[mandateId];
     const parent = meta.parentMandateId ? this.state.mandateMeta[meta.parentMandateId] : undefined;
-    const assistantId = meta.assistantId ?? prev?.assistantId ?? resolveAssistantId(meta.assistantName ?? 'Claude Duet');
+    const assistantId = meta.assistantId ?? prev?.assistantId ?? resolveAssistantId(meta.assistantName ?? 'MCP Client');
     const shortId = meta.shortId ?? prev?.shortId ?? `mp_${mandateId.slice(-4)}`;
     const walletId = meta.walletId ?? prev?.walletId ?? parent?.walletId ?? 'w-safe-hsk';
     if (!this.state.wallets.some((w) => w.id === walletId)) {
@@ -1437,11 +1459,100 @@ export class WorkspaceStore {
 
   recordConnectionCall(assistantName: string): void {
     const connId = resolveAssistantId(assistantName);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const cutoff24h = nowMs - 24 * 3600 * 1000;
     const prev = this.state.connectionExtraCalls[connId]?.calls ?? 0;
     this.state.connectionExtraCalls[connId] = {
       calls: prev + 1,
-      lastCallIso: new Date().toISOString(),
+      lastCallIso: nowIso,
     };
+    if (!this.state.connectionCallTimestamps) {
+      this.state.connectionCallTimestamps = {};
+    }
+    const existing = (this.state.connectionCallTimestamps[connId] ?? []).filter(
+      (ts) => Number.isFinite(Date.parse(ts)) && Date.parse(ts) >= cutoff24h,
+    );
+    existing.push(nowIso);
+    this.state.connectionCallTimestamps[connId] = existing.slice(-5000);
+    this.markDirty();
+  }
+
+  /**
+   * Non-destructively enable or disable the opt-in Sandbox sample showcase while strictly preserving
+   * every real owner-created pass and receipt.
+   */
+  applySampleMode(engine: MapaeEngine, enabled: boolean, network: 'mainnet' | 'testnet' = 'mainnet'): void {
+    const curEngine = engine.snapshot();
+    if (enabled) {
+      const seeded = createSeededEngineAndWorkspace(curEngine.ownerSessionToken, network);
+      const nextMapaes = { ...curEngine.mapaes };
+      const nextTokenToMandate = { ...curEngine.tokenToMandate };
+      for (const [id, rec] of Object.entries(seeded.engineState.mapaes)) {
+        if (!nextMapaes[id]) {
+          nextMapaes[id] = rec;
+          if (rec.proxyToken) nextTokenToMandate[rec.proxyToken] = id;
+        }
+      }
+      const nextQuotes = { ...seeded.engineState.quotes, ...curEngine.quotes };
+      const nextRevokedOnMirror = { ...seeded.engineState.revokedOnMirror, ...curEngine.revokedOnMirror };
+      engine.replaceState({
+        ...curEngine,
+        mapaes: nextMapaes,
+        tokenToMandate: nextTokenToMandate,
+        quotes: nextQuotes,
+        revokedOnMirror: nextRevokedOnMirror,
+      });
+
+      const existingWalletIds = new Set(this.state.wallets.map((w) => w.id));
+      for (const sw of seeded.workspaceState.wallets) {
+        if (!existingWalletIds.has(sw.id)) {
+          this.state.wallets.push(sw);
+        }
+      }
+      for (const [id, meta] of Object.entries(seeded.workspaceState.mandateMeta)) {
+        if (!this.state.mandateMeta[id]) {
+          this.state.mandateMeta[id] = meta;
+        }
+      }
+      this.state.seeded = true;
+      this.markDirty();
+      return;
+    }
+
+    // Disable sample mode: strip ONLY canonical sample records; preserve all real user passes & receipts!
+    const nextMapaes: Record<string, MapaeRecord> = {};
+    const nextTokenToMandate: Record<string, string> = {};
+    for (const [id, rec] of Object.entries(curEngine.mapaes)) {
+      if (CANONICAL_SAMPLE_IDS.has(id)) continue;
+      nextMapaes[id] = rec;
+      if (rec.proxyToken) nextTokenToMandate[rec.proxyToken] = id;
+    }
+    const nextQuotes = { ...curEngine.quotes };
+    delete nextQuotes['ord_hsp_c819d'];
+    const nextRevokedOnMirror = { ...curEngine.revokedOnMirror };
+    for (const sampleId of CANONICAL_SAMPLE_IDS) {
+      delete nextRevokedOnMirror[sampleId];
+      delete this.state.mandateMeta[sampleId];
+    }
+    engine.replaceState({
+      ...curEngine,
+      mapaes: nextMapaes,
+      tokenToMandate: nextTokenToMandate,
+      quotes: nextQuotes,
+      revokedOnMirror: nextRevokedOnMirror,
+    });
+
+    // Drop sample-only wallets unless referenced by a real mandate
+    const realWalletIds = new Set(Object.values(this.state.mandateMeta).map((m) => m.walletId));
+    this.state.wallets = this.state.wallets.filter(
+      (w) => w.id === 'w-safe-hsk' || w.id === 'w-base-reserve' || realWalletIds.has(w.id),
+    );
+    if (!this.state.wallets.some((w) => w.id === 'w-safe-hsk')) {
+      this.state.wallets.unshift(...createInitialWallets(network, false).filter((w) => w.id === 'w-safe-hsk'));
+    }
+    this.state.seeded = false;
+    this.state.resolvedSeedOrders = {};
     this.markDirty();
   }
 
@@ -1573,10 +1684,13 @@ export class WorkspaceStore {
     const mcpSuffix = workspaceId && workspaceId !== 'default' ? `?ws=${encodeURIComponent(workspaceId)}` : '';
     const snippetOrigin = cleanOrigin;
 
-    // 1. Live engine receipts mapped to WorkspaceActivity + unresolved seeded baseline activities
-    const liveReceipts = engine.snapshot().receipts.map((r) => receiptToActivity(r, engine, envTag));
+    // 1. Strict single-origin isolation: Sample mode shows ONLY sample records; Real mode shows ONLY real records!
+    const nowMs = Date.now();
+    const showSample = envTag === 'Sandbox' && this.state.seeded === true;
+    const allLiveReceipts = engine.snapshot().receipts.map((r) => receiptToActivity(r, engine, envTag));
+    const liveReceipts = allLiveReceipts.filter((a) => (showSample ? a.origin === 'sample' : a.origin !== 'sample'));
     const liveOrderIds = new Set(liveReceipts.map((a) => a.orderId));
-    const seededBaseline = this.state.seeded
+    const seededBaseline = showSample
       ? buildSeededActivities(days, envTag).filter(
           (a) => !this.state.resolvedSeedOrders[a.orderId] && !liveOrderIds.has(a.orderId),
         )
@@ -1588,9 +1702,9 @@ export class WorkspaceStore {
 
     const isSettled = (o: WorkspaceActivity['outcome']) => o === 'settled' || o === 'auto_settled';
     const isAttention = (o: WorkspaceActivity['outcome']) =>
-      o === 'blocked_cap' || o === 'blocked_revoked' || o === 'held_drift';
+      o === 'blocked_cap' || o === 'blocked_revoked' || o === 'blocked_policy' || o === 'held_drift';
 
-    // 2. Daily spend across rolling 7 days
+    // 2. Daily spend across rolling 7 days (ZERO synthetic prior-period deltas on clean workspaces!)
     const dailySpend = days.map((base) => {
       const onDay = activities.filter((a) => a.occurredAt.startsWith(base.date));
       const settledUsd = Number(
@@ -1603,89 +1717,17 @@ export class WorkspaceStore {
         date: base.date,
         label: base.label,
         settledUsd,
-        prevSettledUsd: base.prevSettledUsd,
+        prevSettledUsd: showSample ? base.prevSettledUsd : 0,
         calls: onDay.length,
         blocked: onDay.filter((a) => isAttention(a.outcome)).length,
         isPartial: base.isPartial,
       };
     });
 
-    // 3. Heatmap
-    const heatmapDays = days.map((d) => ({ short: d.short, day: d.day, iso: d.date }));
-    const heatmapConfigs = [
-      { assistant: 'Claude Duet', capUsd: 150 },
-      { assistant: 'OpenAI dots', capUsd: 200 },
-      { assistant: 'Perplexity Computer', capUsd: 150 },
-      { assistant: 'Gemini Spark', capUsd: 120 },
-      { assistant: 'Grok Bot', capUsd: 90 },
-    ] as const;
-
-    const todayIso = days[days.length - 1].date;
-    const heatmapRows = heatmapConfigs.map(({ assistant, capUsd }) => ({
-      assistant,
-      cells: days.map((base) => {
-        const dayCap = assistant === 'Claude Duet' && base.date === todayIso ? 108 : capUsd;
-        const spentUsd = Number(
-          activities
-            .filter(
-              (a) =>
-                a.occurredAt.startsWith(base.date) &&
-                a.assistantName === assistant &&
-                isSettled(a.outcome),
-            )
-            .reduce((sum, a) => sum + a.amountUsd, 0)
-            .toFixed(2),
-        );
-        const utilizationPct = dayCap > 0 ? Math.min(100, Math.round((spentUsd / dayCap) * 100)) : 0;
-        return {
-          day: base.label,
-          utilizationPct,
-          spentUsd,
-          capUsd: dayCap,
-          flagged: utilizationPct >= 85,
-        };
-      }),
-    }));
-
-    // 4. Rails
-    const rails: WorkspaceRailMetric[] = BASE_RAIL_CONFIGS.map((cfg) => {
-      const matched = activities.filter((a) => a.rail === cfg.rail);
-      const settled = matched.filter((a) => isSettled(a.outcome));
-      const volumeUsd = Number(settled.reduce((sum, a) => sum + a.amountUsd, 0).toFixed(2));
-      const calls = matched.length;
-      const sparkline = days.map((base) => {
-        const dayMatches = matched.filter((a) => a.occurredAt.startsWith(base.date));
-        if (cfg.rail === 'Chainlink CCIP') return dayMatches.length;
-        return Number(
-          dayMatches
-            .filter((a) => isSettled(a.outcome))
-            .reduce((sum, a) => sum + a.amountUsd, 0)
-            .toFixed(2),
-        );
-      });
-      const successRate =
-        calls === 0
-          ? 100
-          : Math.min(
-              100,
-              Number(
-                (((settled.length + (cfg.rail === 'Chainlink CCIP' ? calls : 0)) / Math.max(1, calls)) * 100).toFixed(
-                  1,
-                ),
-              ),
-            );
-      return {
-        ...cfg,
-        volumeUsd,
-        calls,
-        successRate,
-        status: this.state.railStatuses[cfg.id] ?? 'Active',
-        sparkline,
-      };
-    });
-
-    // 5. Mandates projected from MapaeEngine + metadata
-    const publicMapaes = engine.listPublicMapaes();
+    // 3. Mandates projected from MapaeEngine + metadata (strict single-origin + effective expiry check!)
+    const publicMapaes = engine
+      .listPublicMapaes()
+      .filter((m) => (showSample ? CANONICAL_SAMPLE_IDS.has(m.mandateId) : !CANONICAL_SAMPLE_IDS.has(m.mandateId)));
     const mandates: WorkspaceMandate[] = publicMapaes
       .map((m): WorkspaceMandate => {
         const meta = this.state.mandateMeta[m.mandateId];
@@ -1695,6 +1737,16 @@ export class WorkspaceStore {
           Array.from(new Set(m.allowedCategories.map((c) => mapCategoryLabel(c))));
         const capUsd = microsToUsd(m.budgetUsdcMicros);
         const spentUsd = microsToUsd(m.spentUsdcMicros);
+        const expiresMs = Date.parse(m.expiresAt);
+        const isExpired =
+          m.status === 'expired' ||
+          ((m.status === 'active' || m.status === 'pending_approval') &&
+            Number.isFinite(expiresMs) &&
+            expiresMs <= nowMs);
+        const effectiveStatus: WorkspaceMandate['status'] = isExpired ? 'expired' : mapStatusForMandate(m.status);
+        const effectiveAuthorityStatus: MapaeAuthorityStatus = isExpired
+          ? 'expired'
+          : (m.authorityStatus ?? 'active');
         const ccipStatus: 'none' | 'in_transit' | 'mirrored' | 'simulated' =
           m.ccipStatus === 'simulated' || (envTag === 'Sandbox' && m.ccipStatus === 'propagated')
             ? 'simulated'
@@ -1720,7 +1772,10 @@ export class WorkspaceStore {
           walletId: meta?.walletId ?? 'w-safe-hsk',
           capUsd,
           spentUsd,
-          reservedUsd: Math.min(meta?.reservedUsd ?? 0, Math.max(0, Number((capUsd - spentUsd).toFixed(2)))),
+          reservedUsd:
+            effectiveStatus === 'active'
+              ? Math.min(meta?.reservedUsd ?? 0, Math.max(0, Number((capUsd - spentUsd).toFixed(2))))
+              : 0,
           allowedMerchants:
             meta?.allowedMerchants && meta.allowedMerchants.length > 0
               ? meta.allowedMerchants
@@ -1731,8 +1786,8 @@ export class WorkspaceStore {
           driftBps: m.driftThresholdBps,
           expiresAt: meta?.expiresLabel ?? formatExpiryLabel(m.expiresAt),
           createdAt: m.createdAt,
-          status: mapStatusForMandate(m.status),
-          proxyTokenPreview: m.proxyTokenPreview,
+          status: effectiveStatus,
+          proxyTokenPreview: effectiveStatus === 'expired' ? null : m.proxyTokenPreview,
           // NEVER surface an unverified owner-submitted tx as the anchor hash
           hskTxHash: m.hskIssueTxVerified === true ? (m.hskIssueTxHash ?? null) : (m.hskTxHash ?? null),
           ccipMessageId: m.ccipMessageId ?? null,
@@ -1741,52 +1796,213 @@ export class WorkspaceStore {
           requestId: m.requestId ?? null,
           hskIssueTxHash: m.hskIssueTxHash ?? null,
           ownerWalletAddress: m.ownerWalletAddress ?? null,
-          authorityStatus: m.authorityStatus ?? 'active',
+          authorityStatus: effectiveAuthorityStatus,
           releasedAuthorityUsd:
-            (m.authorityStatus === 'sealed_closed' || m.authorityStatus === 'sealed_revoked') &&
+            (effectiveAuthorityStatus === 'sealed_closed' || effectiveAuthorityStatus === 'sealed_revoked') &&
             typeof m.releasedAuthorityKrw === 'number'
               ? Number((m.releasedAuthorityKrw / KRW_PER_USDC).toFixed(2))
               : 0,
           ...(typeof m.hskIssueTxVerified === 'boolean' ? { hskIssueTxVerified: m.hskIssueTxVerified } : {}),
+          origin: CANONICAL_SAMPLE_IDS.has(m.mandateId) ? 'sample' : 'real',
         };
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-    // 6. Connections (all 10 commercial & developer assistants with dynamic live origin!)
-    const connections: WorkspaceConnection[] = CONNECTION_TEMPLATES.map((tpl) => {
-      const extra = this.state.connectionExtraCalls[tpl.id];
-      const liveMandates = mandates.filter((m) => m.assistantId === tpl.id);
-      const activeToken = liveMandates.find((m) => m.status === 'active' && m.proxyTokenPreview)?.proxyTokenPreview;
-      const connected = tpl.defaultConnected || Boolean(extra) || liveMandates.length > 0;
+    // 4. Heatmap (Sample showcase rows in Sample Mode; dynamic real-assistant rows ONLY in Clean/Real Mode)
+    const heatmapDays = days.map((d) => ({ short: d.short, day: d.day, iso: d.date }));
+    const todayIso = days[days.length - 1].date;
+    const sampleHeatmapConfigs = [
+      { assistant: 'Claude Duet', capUsd: 150 },
+      { assistant: 'OpenAI dots', capUsd: 200 },
+      { assistant: 'Perplexity Computer', capUsd: 150 },
+      { assistant: 'Gemini Spark', capUsd: 120 },
+      { assistant: 'Grok Bot', capUsd: 90 },
+    ] as const;
+
+    const realHeatmapConfigs = (() => {
+      const byAssistant = new Map<string, number>();
+      for (const m of mandates) {
+        byAssistant.set(m.assistantName, Number(((byAssistant.get(m.assistantName) ?? 0) + m.capUsd).toFixed(2)));
+      }
+      for (const a of activities) {
+        if (!byAssistant.has(a.assistantName)) {
+          byAssistant.set(a.assistantName, Math.max(100, a.amountUsd));
+        }
+      }
+      return Array.from(byAssistant.entries()).map(([assistant, capUsd]) => ({ assistant, capUsd }));
+    })();
+
+    const heatmapConfigs = showSample ? sampleHeatmapConfigs : realHeatmapConfigs;
+    const heatmapRows = heatmapConfigs.map(({ assistant, capUsd }) => ({
+      assistant,
+      cells: days.map((base) => {
+        const dayCap = showSample && assistant === 'Claude Duet' && base.date === todayIso ? 108 : capUsd;
+        const spentUsd = Number(
+          activities
+            .filter(
+              (a) =>
+                a.occurredAt.startsWith(base.date) &&
+                a.assistantName === assistant &&
+                isSettled(a.outcome),
+            )
+            .reduce((sum, a) => sum + a.amountUsd, 0)
+            .toFixed(2),
+        );
+        const utilizationPct = dayCap > 0 ? Math.min(100, Math.round((spentUsd / dayCap) * 100)) : 0;
+        return {
+          day: base.label,
+          utilizationPct,
+          spentUsd,
+          capUsd: dayCap,
+          flagged: utilizationPct >= 85,
+        };
+      }),
+    }));
+
+    // 5. Rails (honest zero-call state: 0ms latency & 0% measured rate when 0 calls observed)
+    const rails: WorkspaceRailMetric[] = BASE_RAIL_CONFIGS.map((cfg) => {
+      const matched = activities.filter((a) => a.rail === cfg.rail);
+      const settled = matched.filter((a) => isSettled(a.outcome));
+      const volumeUsd = Number(settled.reduce((sum, a) => sum + a.amountUsd, 0).toFixed(2));
+      const calls = matched.length;
+      const sparkline = days.map((base) => {
+        const dayMatches = matched.filter((a) => a.occurredAt.startsWith(base.date));
+        if (cfg.rail === 'Chainlink CCIP') return dayMatches.length;
+        return Number(
+          dayMatches
+            .filter((a) => isSettled(a.outcome))
+            .reduce((sum, a) => sum + a.amountUsd, 0)
+            .toFixed(2),
+        );
+      });
+      // Policy blocks (cap/scope/revoked/drift) are successful guardrail enforcement, not transport failures
+      const successRate = calls === 0 ? 0 : 100;
+      return {
+        ...cfg,
+        p50LatencyMs: calls === 0 ? 0 : cfg.p50LatencyMs,
+        volumeUsd,
+        calls,
+        successRate,
+        status: this.state.railStatuses[cfg.id] ?? 'Active',
+        sparkline,
+      };
+    });
+
+    // 6. Connections — 100% honest & strict single-origin (ZERO mixing sample calls with real calls!)
+    const cutoff24h = nowMs - 24 * 3600 * 1000;
+    const projectConnection = (tpl: ConnectionTemplate): WorkspaceConnection => {
+      const recordedTimestamps = !showSample
+        ? (this.state.connectionCallTimestamps?.[tpl.id] ?? []).filter(
+            (ts) => Number.isFinite(Date.parse(ts)) && Date.parse(ts) >= cutoff24h,
+          )
+        : [];
+      const legacyExtra = !showSample ? this.state.connectionExtraCalls[tpl.id] : undefined;
+      const legacyWithin24h =
+        !showSample &&
+        recordedTimestamps.length === 0 &&
+        legacyExtra &&
+        Number.isFinite(Date.parse(legacyExtra.lastCallIso)) &&
+        Date.parse(legacyExtra.lastCallIso) >= cutoff24h
+          ? legacyExtra.calls
+          : 0;
+      const sampleRecentActivities = showSample
+        ? activities.filter(
+            (a) =>
+              a.origin === 'sample' &&
+              a.assistantId === tpl.id &&
+              Number.isFinite(Date.parse(a.occurredAt)) &&
+              Date.parse(a.occurredAt) >= cutoff24h,
+          )
+        : [];
+      const calls24h = showSample
+        ? sampleRecentActivities.length
+        : recordedTimestamps.length + legacyWithin24h;
+
+      const activeMandates = mandates.filter((m) => m.assistantId === tpl.id && m.status === 'active');
+      const activeToken = activeMandates.find((m) => m.proxyTokenPreview)?.proxyTokenPreview ?? null;
+
+      const latestIso = showSample
+        ? sampleRecentActivities[0]?.occurredAt
+        : recordedTimestamps[recordedTimestamps.length - 1] ??
+          (legacyWithin24h > 0 ? legacyExtra?.lastCallIso : undefined);
+
       return {
         id: tpl.id,
         name: tpl.name,
         vendor: tpl.vendor,
         surface: tpl.surface,
-        status: connected ? 'Connected' : 'Ready',
-        tokenPreview: activeToken ?? tpl.defaultTokenPreview,
-        calls24h: tpl.baseCalls24h + (extra?.calls ?? 0),
-        lastCallAt: extra ? formatRelativeFromIso(extra.lastCallIso) : tpl.baseLastCallAt,
+        status: calls24h > 0 ? 'Connected' : 'Ready',
+        tokenPreview: activeToken,
+        activePasses: activeMandates.length,
+        calls24h,
+        lastCallAt: latestIso ? formatRelativeFromIso(latestIso) : 'Not called',
         scopes: [...tpl.scopes],
         configSnippet: tpl.buildSnippet(snippetOrigin).replaceAll(`${snippetOrigin}/mcp`, `${snippetOrigin}/mcp${mcpSuffix}`),
       };
-    });
+    };
+
+    const connections: WorkspaceConnection[] = CONNECTION_TEMPLATES.map(projectConnection);
+    // Append dynamic Custom MCP Client row ONLY when an unmatched external client actually interacted
+    const customHasActivity =
+      !showSample &&
+      ((this.state.connectionCallTimestamps?.['conn-custom'] ?? []).some(
+        (ts) => Number.isFinite(Date.parse(ts)) && Date.parse(ts) >= cutoff24h,
+      ) ||
+        mandates.some((m) => m.assistantId === 'conn-custom'));
+    if (customHasActivity) {
+      connections.push(
+        projectConnection({
+          id: 'conn-custom',
+          name: 'Custom MCP Client',
+          vendor: 'External MCP',
+          surface: 'Remote MCP',
+          scopes: ['Commerce', 'Data API'],
+          buildSnippet: (orig) =>
+            `"mcpServers": {\n  "mapae": {\n    "type": "http",\n    "url": "${orig}/mcp"\n  }\n}`,
+        }),
+      );
+    }
+
+    // 7. Honest real-time allowance & attention aggregates
+    const activeMandatesAll = mandates.filter((m) => m.status === 'active');
+    const passRemainingUsd = Number(
+      activeMandatesAll
+        .reduce((sum, m) => sum + Math.max(0, m.capUsd - m.spentUsd - m.reservedUsd), 0)
+        .toFixed(2),
+    );
+    const connectedWallets = this.state.wallets.filter((w) => w.connected);
+    const poolAvailableUsd = Number(
+      connectedWallets
+        .reduce((sum, w) => sum + Math.max(0, w.balanceUsd - w.reservedUsd), 0)
+        .toFixed(2),
+    );
+    const availablePassAllowanceUsd =
+      connectedWallets.length > 0
+        ? Number(Math.min(passRemainingUsd, poolAvailableUsd).toFixed(2))
+        : passRemainingUsd;
+    const activePassCount = activeMandatesAll.length;
+    const pendingApprovalCount = mandates.filter((m) => m.status === 'pending').length;
+    const heldDriftCount = activities.filter((a) => a.outcome === 'held_drift').length;
 
     const chainCfg = onchain.network === 'mainnet' ? CHAINS.hskMainnet : CHAINS.hskTestnet;
     const networkLabel = `${onchain.network === 'mainnet' ? 'HSK Mainnet' : 'HSK Testnet'} ${chainCfg.chainId} · ${
       envTag === 'Sandbox' ? 'Sandbox' : 'Live'
     }`;
-    const isSampleData = envTag === 'Sandbox' && this.state.seeded === true;
+    const isSampleData = showSample;
 
     return {
       workspaceId,
       revision: engine.revision + this.state.workspaceRevision,
-      workspaceName: 'Acme Treasury',
+      workspaceName: 'Mapae Workspace',
       env: envTag,
       networkLabel,
       isSampleData,
       updatedAt: 'Updated just now',
       monthlyBudgetUsd: 2000,
+      availablePassAllowanceUsd,
+      activePassCount,
+      pendingApprovalCount,
+      heldDriftCount,
       dailySpend,
       heatmapDays,
       heatmapRows,

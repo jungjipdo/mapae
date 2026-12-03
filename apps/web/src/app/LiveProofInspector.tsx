@@ -227,55 +227,94 @@ export function SandboxProofStrip({
   onOpenChange,
   workspaceId,
   isSampleData,
+  env = 'Sandbox',
+  onToggleSample,
+  busy = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceId?: string;
   isSampleData?: boolean;
+  env?: 'Live' | 'Sandbox';
+  onToggleSample?: () => void;
+  busy?: boolean;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isKo = locale === 'ko';
   return (
     <>
       <div
         data-testid="sandbox-proof-strip"
-        className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[12px] border border-line bg-card px-3 py-2 sm:px-3.5"
+        className={`mb-5 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[12px] border px-3.5 py-2.5 ${
+          isSampleData
+            ? 'border-warn/45 bg-warn/[0.08]'
+            : 'border-line bg-card'
+        }`}
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-            <FlaskConical size={14} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
-            {t.v2.sandbox.label}
-          </span>
+          {isSampleData ? (
+            <span
+              data-testid="sample-data-pill"
+              className="inline-flex items-center gap-1.5 font-semibold text-ink"
+            >
+              <Database size={14} strokeWidth={1.8} className="shrink-0 text-warn" aria-hidden="true" />
+              {isKo ? '샘플 데모 데이터 보기 중' : 'Viewing sample demo data'}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+              <FlaskConical size={14} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
+              {env === 'Live'
+                ? isKo ? '실거래 모드' : 'Live Mode'
+                : t.v2.sandbox.label}
+            </span>
+          )}
           <span className="text-muted" aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1 text-ink-2">
             <Layers size={13} strokeWidth={1.75} className="shrink-0 text-money" aria-hidden="true" />
-            {t.v2.sandbox.ready}
+            {isSampleData
+              ? isKo
+                ? '내 실제 기록과 분리되어 표시됩니다'
+                : 'Isolated from your real records'
+              : t.v2.sandbox.ready}
           </span>
-          {isSampleData && (
-            <span
-              data-testid="sample-data-pill"
-              className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/[0.1] px-2 py-0.5 text-[12px] font-medium text-ink"
-            >
-              <Database size={12} strokeWidth={1.75} className="shrink-0 text-warn" aria-hidden="true" />
-              {t.v2.honest.sampleData}
-            </span>
-          )}
-          {workspaceId && (
-            <span className="inline-flex min-w-0 items-center gap-1 text-muted">
+          {workspaceId && !isSampleData && (
+            <span className="hidden min-w-0 items-center gap-1 text-muted sm:inline-flex">
               <span aria-hidden="true">·</span>
-              {t.v2.sandbox.workspace}
               <code className="min-w-0 truncate font-mono text-[12px] text-ink-2" data-workspace-id={workspaceId}>{workspaceId}</code>
             </span>
           )}
         </div>
-        <button
-          type="button"
-          aria-haspopup="dialog"
-          onClick={() => onOpenChange(true)}
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] border border-line-strong bg-card px-2.5 text-[13px] font-medium text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent"
-        >
-          <BadgeCheck size={14} strokeWidth={1.75} className="text-money" aria-hidden="true" />
-          {t.v2.sandbox.inspect}
-        </button>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {env === 'Sandbox' && onToggleSample && (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="toggle-sample-mode"
+              onClick={onToggleSample}
+              className={`inline-flex h-8 max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 text-[12.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 ${
+                isSampleData
+                  ? 'border-ink bg-ink text-card hover:opacity-90'
+                  : 'border-line-strong bg-soft/60 text-ink-2 hover:bg-soft hover:text-ink'
+              }`}
+            >
+              <Database size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {isSampleData
+                  ? isKo ? '내 워크스페이스로 돌아가기' : 'Back to my workspace'
+                  : isKo ? '샘플 데모 보기' : 'Preview sample demo'}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => onOpenChange(true)}
+            className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-[8px] border border-line-strong bg-card px-2.5 text-[12.5px] font-medium text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <BadgeCheck size={14} strokeWidth={1.75} className="shrink-0 text-money" aria-hidden="true" />
+            <span className="truncate">{isKo ? '실검증 온체인 증빙' : t.v2.sandbox.inspect}</span>
+          </button>
+        </div>
       </div>
       {open && <ProofDialog onClose={() => onOpenChange(false)} />}
     </>
