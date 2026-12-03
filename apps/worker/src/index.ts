@@ -897,7 +897,7 @@ export class MapaeSignerDO implements DurableObject {
 
       const hsp = new HspAdapter({
         mode,
-        mcpUrl: this.env.HSP_MCP_URL ?? 'https://mcp-qa.hashkeymerchant.com/mcp',
+        mcpUrl: this.env.HSP_MCP_URL ?? 'https://mcp-qa.hashkeymerchant.com/',
         appKey: this.env.HSP_APP_KEY,
         appSecret: this.env.HSP_APP_SECRET,
         signerPrivateKey: (this.env.HSP_SIGNER_PRIVATE_KEY as Hex | undefined) ?? SANDBOX_FALLBACK_KEY,

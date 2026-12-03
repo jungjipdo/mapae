@@ -79,6 +79,17 @@ if [[ "$HSK_BAL" == "0.000000000000000000" ]]; then
   exit 1
 fi
 
+HSK_FORGE_GAS_ARGS=()
+HSK_CAST_GAS_ARGS=()
+if [[ "$TARGET" == "mainnet" ]]; then
+  LIVE_GAS_PRICE="$(cast gas-price --rpc-url "$HSK_RPC")"
+  MAINNET_GAS_PRICE="$(node -e "const g = BigInt(process.argv[1]); console.log(((g * 105n) / 100n + 1000000000n).toString())" "$LIVE_GAS_PRICE")"
+  MAINNET_GAS_GWEI="$(node -e "const g = BigInt(process.argv[1]); console.log((Number(g) / 1e9).toFixed(5))" "$MAINNET_GAS_PRICE")"
+  echo "HSK Mainnet Gas: live=${LIVE_GAS_PRICE} wei -> lean legacy=${MAINNET_GAS_PRICE} wei (${MAINNET_GAS_GWEI} gwei; 105% + 1 gwei priority)"
+  HSK_FORGE_GAS_ARGS=(--legacy --with-gas-price "$MAINNET_GAS_PRICE")
+  HSK_CAST_GAS_ARGS=(--legacy --gas-price "$MAINNET_GAS_PRICE")
+fi
+
 DEPLOY_MIRROR=0
 if [[ "$SKIP_MIRROR" -eq 0 ]]; then
   ACTUAL_MIRROR_CHAIN="$(cast chain-id --rpc-url "$MIRROR_RPC")"
@@ -108,13 +119,14 @@ rm -f "$ROOT_DIR/contracts/broadcast/DeployHSK.s.sol/${HSK_CHAIN_ID}/run-latest.
 echo "[1/3] Deploying & verifying MapaeRegistry on HSK Chain ($HSK_CHAIN_ID)..."
 if ! forge script script/DeployHSK.s.sol:DeployHSK \
   --rpc-url "$HSK_RPC" \
+  ${HSK_FORGE_GAS_ARGS[@]+"${HSK_FORGE_GAS_ARGS[@]}"} \
   --broadcast \
   --verify \
   --verifier blockscout \
   --verifier-url "$HSK_VERIFIER_URL"; then
   echo "  NOTE: Blockscout inline verification returned non-zero; checking deployment broadcast..."
   if [[ ! -f "$ROOT_DIR/contracts/broadcast/DeployHSK.s.sol/${HSK_CHAIN_ID}/run-latest.json" ]]; then
-    forge script script/DeployHSK.s.sol:DeployHSK --rpc-url "$HSK_RPC" --broadcast
+    forge script script/DeployHSK.s.sol:DeployHSK --rpc-url "$HSK_RPC" ${HSK_FORGE_GAS_ARGS[@]+"${HSK_FORGE_GAS_ARGS[@]}"} --broadcast
   fi
 fi
 
@@ -130,10 +142,12 @@ ZERO="0x0000000000000000000000000000000000000000000000000000000000000000"
 MANDATE_ID="$(cast call "$REGISTRY_ADDR" "deriveMandateId(address,bytes32)(bytes32)" "$DEPLOYER_ADDR" "$SALT" --rpc-url "$HSK_RPC")"
 ISSUE_TX="$(cast send "$REGISTRY_ADDR" "issue(bytes32,address,uint8,uint256,bytes32,uint64)" \
   "$SALT" "$DEPLOYER_ADDR" 2 108000000 "$ZERO" "$EXPIRY" \
+  ${HSK_CAST_GAS_ARGS[@]+"${HSK_CAST_GAS_ARGS[@]}"} \
   --private-key "$DEPLOYER_PRIVATE_KEY" --rpc-url "$HSK_RPC" --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(d.status!=='0x1'&&d.status!==1) process.exit(1); console.log(d.transactionHash)")"
 ORD_HASH="$(cast keccak "live-smoke-order-$(date +%s)")"
 CONSUME_TX="$(cast send "$REGISTRY_ADDR" "consume(bytes32,address,uint256,bytes32,bytes32[])" \
   "$MANDATE_ID" "$DEPLOYER_ADDR" 100000 "$ORD_HASH" "[]" \
+  ${HSK_CAST_GAS_ARGS[@]+"${HSK_CAST_GAS_ARGS[@]}"} \
   --private-key "$DEPLOYER_PRIVATE_KEY" --rpc-url "$HSK_RPC" --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(d.status!=='0x1'&&d.status!==1) process.exit(1); console.log(d.transactionHash)")"
 echo "  Live issue tx:   ${HSK_EXPLORER}/tx/${ISSUE_TX}"
 echo "  Live consume tx: ${HSK_EXPLORER}/tx/${CONSUME_TX}"

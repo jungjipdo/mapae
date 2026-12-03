@@ -72,6 +72,13 @@ export interface HspQuote {
   quotedAt: string;
   expiresAt: string;
   mode: SettlementMode;
+  hspFlowId?: string;
+  hspPaymentRequestId?: string;
+  hspNetwork?: string;
+  hspChainId?: number;
+  hspTokenAddress?: string;
+  hspTokenDecimals?: number;
+  hspCoin?: string;
 }
 
 export interface PaymentReceipt {
