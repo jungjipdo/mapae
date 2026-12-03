@@ -165,6 +165,16 @@ function normalizeTypedData(raw) {
 
 function extractPayableEip3009Token(data) {
   const candidates = [];
+  const networkByChainId = new Map();
+  if (data && typeof data === 'object' && Array.isArray(data.networks)) {
+    for (const net of data.networks) {
+      if (net && typeof net === 'object') {
+        const cid = Number(net.chain_id ?? net.chainId);
+        const name = String(net.name ?? net.network ?? '').trim();
+        if (cid > 0 && name) networkByChainId.set(cid, name);
+      }
+    }
+  }
 
   const visit = (node, parentCtx = {}) => {
     if (!node || typeof node !== 'object') return;
@@ -173,10 +183,6 @@ function extractPayableEip3009Token(data) {
       return;
     }
 
-    const curNetwork =
-      typeof node.network === 'string' && node.network.trim()
-        ? node.network.trim()
-        : parentCtx.network;
     const rawChainId = node.chain_id ?? node.chainId ?? parentCtx.chain_id;
     let curChainId = parentCtx.chain_id;
     if (rawChainId !== undefined && rawChainId !== null && rawChainId !== '') {
@@ -186,6 +192,10 @@ function extractPayableEip3009Token(data) {
         // ignore
       }
     }
+    const curNetwork =
+      (typeof node.network === 'string' && node.network.trim() ? node.network.trim() : undefined) ??
+      (curChainId ? networkByChainId.get(curChainId) : undefined) ??
+      parentCtx.network;
 
     const rawProto = node.payment_protocol ?? node.protocol;
     const protoList = Array.isArray(node.payment_protocols)
@@ -234,7 +244,12 @@ function extractPayableEip3009Token(data) {
   if (candidates.length === 0) {
     throw new Error('No payable eip3009 token found in get_chain_config response');
   }
-  return candidates.find((c) => c.symbol.toUpperCase() === 'USDC') ?? candidates[0];
+  const wantChainId = Number(process.env.HSP_CHAIN_ID || 11155111);
+  return (
+    candidates.find((c) => c.chain_id === wantChainId && c.symbol.toUpperCase() === 'USDC') ??
+    candidates.find((c) => c.symbol.toUpperCase() === 'USDC') ??
+    candidates[0]
+  );
 }
 
 function extractToolPayload(result) {

@@ -271,6 +271,17 @@ function extractPayableEip3009Token(
   preferredChainId?: number,
 ): PayableEip3009Token {
   const candidates: PayableEip3009Token[] = [];
+  const networkByChainId = new Map<number, string>();
+  if (data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).networks)) {
+    for (const net of (data as Record<string, unknown>).networks as unknown[]) {
+      if (net && typeof net === 'object') {
+        const rec = net as Record<string, unknown>;
+        const cid = Number(rec.chain_id ?? rec.chainId);
+        const name = String(rec.name ?? rec.network ?? '').trim();
+        if (cid > 0 && name) networkByChainId.set(cid, name);
+      }
+    }
+  }
 
   const visit = (
     node: unknown,
@@ -283,10 +294,6 @@ function extractPayableEip3009Token(
     }
 
     const rec = node as Record<string, unknown>;
-    const curNetwork =
-      typeof rec.network === 'string' && rec.network.trim()
-        ? rec.network.trim()
-        : parentCtx?.network;
     const rawChainId = rec.chain_id ?? rec.chainId ?? parentCtx?.chain_id;
     let curChainId: number | undefined;
     if (rawChainId !== undefined && rawChainId !== null && rawChainId !== '') {
@@ -296,6 +303,10 @@ function extractPayableEip3009Token(
         curChainId = parentCtx?.chain_id;
       }
     }
+    const curNetwork =
+      (typeof rec.network === 'string' && rec.network.trim() ? rec.network.trim() : undefined) ??
+      (curChainId ? networkByChainId.get(curChainId) : undefined) ??
+      parentCtx?.network;
 
     const rawProto = rec.payment_protocol ?? rec.protocol;
     const protoList = Array.isArray(rec.payment_protocols)
