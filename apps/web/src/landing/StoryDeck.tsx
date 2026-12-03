@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
@@ -20,11 +20,19 @@ const EASE_OUT_EXPO = [0.23, 1, 0.32, 1] as const;
 
 const CAP_PRESETS = [90, 108, 150, 200] as const;
 
+const DECK_VISUALS = [
+  '/visuals/scene-ask.jpg',
+  '/visuals/scene-guard.jpg',
+  '/visuals/scene-freeze.jpg',
+] as const;
+
+const PRELOADED_DECK_IMAGES: HTMLImageElement[] = [];
+
 const STEPS = [
   { num: '1', labelEn: 'Ask naturally', labelKo: '평소처럼 요청' },
   { num: '2', labelEn: 'Approve once', labelKo: '한 번만 승인' },
   { num: '3', labelEn: 'Pay silently', labelKo: '한도 내 자동 정산' },
-  { num: '4', labelEn: 'Stop & freeze', labelKo: '자동 차단 · 원터치 종료' },
+  { num: '4', labelEn: 'Cap & revoke', labelKo: '한도 보호 · 권한 회수' },
 ] as const;
 
 const SLIDE_VARIANTS = {
@@ -53,12 +61,21 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
 
   const [[page, direction], setPageState] = useState<[number, number]>([0, 1]);
   const [capUsd, setCapUsd] = useState<number>(108);
-  const [frozen, setFrozen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (PRELOADED_DECK_IMAGES.length > 0) return;
+    for (const src of DECK_VISUALS) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      PRELOADED_DECK_IMAGES.push(img);
+      void img.decode().catch(() => {});
+    }
+  }, []);
 
   const totalSpent = 100.17;
   const effectiveCap = capUsd;
-  const remaining = frozen ? 0 : Math.max(0, Number((effectiveCap - totalSpent).toFixed(2)));
-  const usedPct = Math.min(100, Math.round((totalSpent / effectiveCap) * 100));
+  const remaining = Math.max(0, Number((effectiveCap - totalSpent).toFixed(2)));
 
   function goTo(next: number) {
     const normalized = ((next % 4) + 4) % 4;
@@ -124,6 +141,13 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
           isDarkPage ? 'bg-obsidian text-[#f3f4f7]' : 'bg-card text-ink'
         }`}
       >
+        {/* Keep decoded bitmaps warm in DOM so switching slides (especially Slide 3) never stutters */}
+        <div aria-hidden="true" className="pointer-events-none absolute -z-10 size-px overflow-hidden opacity-0">
+          {DECK_VISUALS.map((src) => (
+            <img key={src} src={src} alt="" loading="eager" decoding="async" />
+          ))}
+        </div>
+
         <AnimatePresence mode="wait" custom={direction} initial={false}>
           <motion.div
             key={page}
@@ -132,8 +156,8 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
             initial={prefersReduced ? false : 'enter'}
             animate="center"
             exit={prefersReduced ? undefined : 'exit'}
-            transition={{ duration: 0.42, ease: EASE_OUT_EXPO }}
-            className="min-w-0"
+            transition={{ duration: 0.36, ease: EASE_OUT_EXPO }}
+            className="min-w-0 will-change-transform"
           >
             {/* PAGE 1: ASK NATURALLY — Edge-to-Edge Studio Visual + Unboxed Editorial Print */}
             {page === 0 && (
@@ -142,6 +166,8 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
                   <img
                     src="/visuals/scene-ask.jpg"
                     alt=""
+                    loading="eager"
+                    decoding="sync"
                     className="size-full object-cover"
                   />
                 </div>
@@ -297,6 +323,8 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
                   <img
                     src="/visuals/scene-guard.jpg"
                     alt=""
+                    loading="eager"
+                    decoding="sync"
                     className="size-full object-cover"
                   />
                 </div>
@@ -362,12 +390,14 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
               </div>
             )}
 
-            {/* PAGE 4: STOP & FREEZE — Full-Bleed Dark Quartz Studio Spread (zero nested boxes) */}
+            {/* PAGE 4: CAP & REVOKE — Calm Static Architectural Explanation Spread */}
             {page === 3 && (
               <div className="relative min-h-[500px] min-w-0 overflow-hidden lg:min-h-[540px]">
                 <img
                   src="/visuals/scene-freeze.jpg"
                   alt=""
+                  loading="eager"
+                  decoding="sync"
                   className="pointer-events-none absolute inset-0 size-full object-cover object-right opacity-80"
                 />
                 <div
@@ -375,100 +405,85 @@ export function StoryDeck({ locale, onOpenConsole }: StoryDeckProps) {
                   className="pointer-events-none absolute inset-0"
                   style={{
                     background:
-                      'linear-gradient(98deg, rgba(13,15,20,0.96) 0%, rgba(13,15,20,0.88) 48%, rgba(13,15,20,0.34) 78%, rgba(13,15,20,0.12) 100%)',
+                      'linear-gradient(98deg, rgba(13,15,20,0.96) 0%, rgba(13,15,20,0.88) 52%, rgba(13,15,20,0.36) 80%, rgba(13,15,20,0.12) 100%)',
                   }}
                 />
 
-                <div className="relative z-10 flex min-h-[480px] max-w-[700px] flex-col justify-between p-6 sm:p-8 md:py-10 md:pl-20 md:pr-16 lg:min-h-[540px] lg:py-12 lg:pl-24 lg:pr-16">
+                <div className="relative z-10 flex min-h-[480px] max-w-[740px] flex-col justify-between p-6 sm:p-8 md:py-10 md:pl-20 md:pr-16 lg:min-h-[540px] lg:py-12 lg:pl-24 lg:pr-16">
                   <div>
                     <div className="flex items-center gap-3 text-[14px] text-[#9aa0ae]">
                       <span className="font-mono font-semibold text-[#7492ff] tnum">4 / 4</span>
                       <span className="font-medium text-white">
-                        {isKo ? '온체인 한도 차단 · CCIP 종료' : 'On-chain cap & CCIP freeze'}
+                        {isKo ? '온체인 한도 보호 · 권한 회수' : 'On-chain cap & cross-chain revocation'}
                       </span>
                     </div>
 
-                    <h3 className="mt-5 text-[28px] font-semibold leading-[1.15] text-white sm:text-[34px]">
+                    <h3 className="mt-5 break-keep text-[28px] font-semibold leading-[1.18] text-white sm:text-[34px]">
                       {isKo
-                        ? '한도 초과는 자동 차단, 원터치로 전 체인 종료'
-                        : 'Overspend stops on its own, and one tap freezes all chains'}
+                        ? '한도 밖 요청은 서명 전에 멈추고, 회수된 권한은 전 체인에 반영됩니다'
+                        : 'Overspend stops before signing, and revocation closes every chain'}
                     </h3>
 
-                    {/* Hairline Budget Meter */}
-                    <div className="mt-7">
-                      <div className="flex items-baseline justify-between gap-2 text-[14px] tnum">
-                        <span className="text-[#c5c8d1]">{isKo ? '예산 사용량' : 'Budget used'}</span>
-                        <span className="font-semibold text-white">
-                          {formatUsd(totalSpent)} / {formatUsd(effectiveCap, 0)} ({usedPct}%)
-                        </span>
-                      </div>
-                      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/15">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{ width: `${frozen ? 100 : usedPct}%` }}
-                          transition={{ duration: 0.45, ease: EASE_OUT_EXPO }}
-                          className={`h-full rounded-full ${frozen ? 'bg-[#ff6b70]' : 'bg-[#34c48b]'}`}
-                        />
-                      </div>
-                    </div>
+                    <p className="mt-4 break-keep text-[15.5px] leading-[1.6] text-[#b4bac8] sm:text-[16px]">
+                      {isKo
+                        ? '스마트 컨트랙트가 결제 전 잔여 예산과 허용 상점을 검증하며, 권한을 회수하면 Chainlink CCIP로 연결된 모든 네트워크의 위임이 동시에 비활성화됩니다'
+                        : 'Smart contracts verify your cap and approved stores before signing, while revocation syncs across every chain via Chainlink CCIP'}
+                    </p>
 
-                    {/* Unboxed Hairline Blocked Attempt Line */}
-                    <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-y border-white/14 py-4">
-                      <div className="flex items-center gap-2.5">
-                        <ShieldAlert size={17} strokeWidth={1.7} className="shrink-0 text-[#ff6b70]" />
-                        <div>
-                          <div className="text-[15px] font-medium text-white">
-                            {localizeDynamicText('Replacement Filter 2-Pack', locale)}
-                          </div>
-                          <div className="text-[13px] text-[#a5abb8]">
-                            {isKo
-                              ? `잔여 ${formatUsd(Math.max(0, effectiveCap - totalSpent))} 초과 · 서명 전 차단됨`
-                              : `Exceeds remaining ${formatUsd(Math.max(0, effectiveCap - totalSpent))} · Stopped before signing`}
+                    {/* Static Swiss Hairline Protection Rules (zero mock toggle buttons, zero floating dots) */}
+                    <ul className="mt-7 divide-y divide-white/14 border-y border-white/14">
+                      <li className="flex items-start justify-between gap-4 py-4">
+                        <div className="flex min-w-0 items-start gap-3">
+                          <ShieldAlert size={17} strokeWidth={1.75} className="mt-0.5 shrink-0 text-[#ff8a8f]" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-medium text-white">
+                              {isKo ? '한도 초과 사전 차단' : 'Pre-sign ceiling enforcement'}
+                            </div>
+                            <div className="mt-0.5 text-[13.5px] text-[#a5abb8]">
+                              {isKo
+                                ? `잔여 ${formatUsd(remaining)} 초과 요청(예: +$23.04)은 서명 단계 진입 전 거절`
+                                : `Requests above the remaining ${formatUsd(remaining)} (e.g. +$23.04) reject before signature creation`}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <span className="tnum text-[15px] font-semibold text-[#ff6b70]">+$23.04</span>
-                    </div>
+                        <div className="shrink-0 text-right">
+                          <div className="tnum text-[15px] font-semibold text-[#ff8a8f]">+$23.04</div>
+                          <div className="text-[12.5px] text-[#a5abb8]">{isKo ? '서명 전 차단' : 'Blocked'}</div>
+                        </div>
+                      </li>
 
-                    {/* Clean Inline Multi-Chain Status Strip */}
-                    <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-[14px]">
-                      {['HashKey Chain', 'Ethereum Sepolia', 'Base'].map((net) => (
-                        <span key={net} className="inline-flex items-center gap-2 text-[#e5e8f0]">
-                          <span
-                            className={`size-2 rounded-full ${frozen ? 'bg-[#ff6b70]' : 'bg-[#34c48b]'}`}
-                          />
-                          <span>{net}</span>
-                          <span className={`text-[13px] ${frozen ? 'text-[#ff8e92]' : 'text-[#5ce1ab]'}`}>
-                            {frozen ? (isKo ? '종료됨' : 'Frozen') : isKo ? '활성' : 'Active'}
-                          </span>
-                        </span>
-                      ))}
-                    </div>
+                      <li className="flex items-start justify-between gap-4 py-4">
+                        <div className="flex min-w-0 items-start gap-3">
+                          <Lock size={17} strokeWidth={1.75} className="mt-0.5 shrink-0 text-[#8fa9ff]" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-medium text-white">
+                              {isKo ? '멀티체인 권한 즉시 회수' : 'Cross-chain pass revocation'}
+                            </div>
+                            <div className="mt-0.5 text-[13.5px] text-[#a5abb8]">
+                              {isKo
+                                ? 'HashKey Chain · Ethereum Sepolia · Base에 Chainlink CCIP로 동기화'
+                                : 'Synced across HashKey Chain, Ethereum Sepolia, and Base via Chainlink CCIP'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="font-mono text-[14px] font-semibold text-[#6ce3b3]">CCIP</div>
+                          <div className="text-[12.5px] text-[#a5abb8]">{isKo ? '전 체인 반영' : 'All chains'}</div>
+                        </div>
+                      </li>
+                    </ul>
                   </div>
 
-                  {/* Clean Actions */}
-                  <div className="mt-8 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setFrozen((v) => !v)}
-                      className={`inline-flex h-11 items-center justify-center rounded-[12px] px-5 text-[15px] font-medium transition-colors ${
-                        frozen
-                          ? 'bg-white/15 text-white hover:bg-white/22'
-                          : 'bg-[#cc353c] text-white hover:bg-[#b52c33]'
-                      }`}
-                    >
-                      {frozen
-                        ? isKo
-                          ? '활성 상태로 되돌리기'
-                          : 'Restore active pass'
-                        : isKo
-                          ? '원터치 전체 종료 테스트'
-                          : 'Test one-tap freeze'}
-                    </button>
+                  <div className="mt-8 flex flex-wrap items-center justify-between gap-4 pt-1">
+                    <span className="text-[14px] text-[#9aa0ae]">
+                      {isKo
+                        ? '만료 시각이 지나면 별도 조작 없이도 권한이 자동 종료됩니다'
+                        : 'Auto-expires at deadline with no manual cleanup'}
+                    </span>
                     <button
                       type="button"
                       onClick={onOpenConsole}
-                      className="inline-flex h-11 items-center gap-1.5 rounded-[12px] bg-white px-5 text-[15px] font-medium text-[#101216] transition-opacity hover:opacity-90"
+                      className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-[12px] bg-white px-5 text-[15px] font-semibold text-[#101216] transition-opacity hover:opacity-90"
                     >
                       <span>{isKo ? '콘솔 열기' : 'Open console'}</span>
                       <ArrowRight size={16} strokeWidth={1.8} />

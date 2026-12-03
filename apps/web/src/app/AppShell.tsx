@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Activity, ArrowLeft, Command, LayoutDashboard, Menu, Moon, Network, Plug, ShieldCheck, Sun, Wallet, X,
+  Activity, ArrowLeft, Clock, Command, LayoutDashboard, Menu, Moon, Network, Plug, ShieldCheck, Sun, Wallet, X,
 } from 'lucide-react';
 import type { AppView, DateRangePreset, WorkspaceSnapshot } from '../domain/types';
 import { mapaeClient } from '../data/client';
@@ -377,13 +377,10 @@ export function AppShell({
           {/* Crisp Segmented Toolbar (no giant pill wrapper) */}
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:w-fit sm:justify-end">
             <span
-              className="hidden h-8 items-center gap-2 rounded-[9px] bg-card px-2.5 text-[12.5px] font-medium whitespace-nowrap text-ink-2 ring-1 ring-inset ring-line shadow-card xl:inline-flex"
+              className="hidden h-8 items-center gap-1.5 rounded-[9px] bg-card px-2.5 text-[12.5px] font-medium whitespace-nowrap text-ink-2 ring-1 ring-inset ring-line shadow-card xl:inline-flex"
               title={localizeRelativeTime(snapshot.updatedAt, locale)}
             >
-              <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden="true">
-                <span className="absolute inline-flex size-full rounded-full bg-money/45 motion-safe:animate-ping" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-money" />
-              </span>
+              <Clock size={13} strokeWidth={1.8} className="shrink-0 text-money" aria-hidden="true" />
               <span>{localizeRelativeTime(snapshot.updatedAt, locale)}</span>
             </span>
             <div role="group" aria-label={t.nav.dateRange} className="inline-flex shrink-0 rounded-[10px] border border-line bg-soft p-0.5">

@@ -505,20 +505,25 @@ export function LandingPage({
 
       {/* SECTION 5 — Seamless Obsidian Closing Monolith (Zero trailing period) */}
       <section className="mx-auto max-w-[1320px] px-4 pb-10 pt-4 sm:px-6 lg:px-8">
-        <div className="relative overflow-hidden rounded-[28px] bg-obsidian px-6 py-14 text-[#f3f4f7] sm:px-12 sm:py-16 lg:flex lg:items-end lg:justify-between lg:gap-10">
-          <div className="max-w-[34ch]">
-            <h2 className="text-[32px] font-semibold leading-[1.1] tracking-[-0.032em] text-white sm:text-[44px]">
+        <div className="relative overflow-hidden rounded-[28px] bg-obsidian px-6 py-10 text-[#f3f4f7] sm:px-10 sm:py-12 lg:flex lg:items-center lg:justify-between lg:gap-12 lg:px-12">
+          <div className="min-w-0 flex-1">
+            <h2 className="break-keep text-[26px] font-semibold leading-[1.2] tracking-[-0.028em] text-white sm:text-[32px] lg:text-[34px]">
               {isKo
-                ? '결제는 비서에게 맡기고 열쇠는 직접 쥐세요'
+                ? '결제는 비서에게 맡기고, 열쇠는 직접 쥐세요'
                 : 'Let your assistant pay while you keep the keys'}
             </h2>
+            <p className="mt-2.5 break-keep text-[15px] leading-[1.55] text-[#a5abb8] sm:text-[16px]">
+              {isKo
+                ? '작업별 한도와 허용 상점이 정해진 1회용 패스만 발급하고, 본 지갑의 서명 키는 끝까지 분리합니다'
+                : 'Issue a scoped pass with hard caps and store rules while your wallet keys stay sealed'}
+            </p>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center gap-3 lg:mt-0">
+          <div className="mt-6 flex shrink-0 flex-wrap items-center gap-3 lg:mt-0">
             <button
               type="button"
               onClick={() => onOpenApp('overview')}
-              className="inline-flex h-12 items-center gap-2 rounded-[12px] bg-white px-6 text-[16px] font-semibold text-[#101216] transition-opacity hover:opacity-90"
+              className="inline-flex h-12 shrink-0 items-center gap-2 whitespace-nowrap rounded-[12px] bg-white px-6 text-[15.5px] font-semibold text-[#101216] transition-opacity hover:opacity-90"
             >
               <span>{t.nav.openApp}</span>
               <ArrowRight size={17} strokeWidth={1.8} />
@@ -526,7 +531,7 @@ export function LandingPage({
             <button
               type="button"
               onClick={() => onOpenApp('connections')}
-              className="inline-flex h-12 items-center rounded-[12px] border border-white/18 bg-white/[0.06] px-5 text-[16px] font-medium text-white transition-colors hover:bg-white/[0.12]"
+              className="inline-flex h-12 shrink-0 items-center whitespace-nowrap rounded-[12px] border border-white/18 bg-white/[0.06] px-5 text-[15.5px] font-medium text-white transition-colors hover:bg-white/[0.12]"
             >
               {isKo ? '비서 연결하기' : 'Connect an assistant'}
             </button>

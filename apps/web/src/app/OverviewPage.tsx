@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Clock } from 'lucide-react';
 import type { ActivityRecord, AppView, DateRangePreset, PaymentRailMetric, WorkspaceSnapshot } from '../domain/types';
 import { formatUsd, localizeCategory, useI18n } from '../i18n';
 import { AssistantLogo, KpiStrip, PastelBarChart, RankedShareList, TargetTickTile, UtilizationHeatmap } from '../ui';
@@ -162,7 +162,11 @@ export function OverviewPage({ snapshot, range, onActivity, onNavigate }: Overvi
                       title={stateLabel}
                       className="flex h-11 w-full min-w-0 items-center gap-2.5 rounded-[8px] px-1.5 text-left text-[14px] hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent"
                     >
-                      <span className={`size-2 shrink-0 rounded-full ${active ? 'bg-live' : 'bg-muted'}`} aria-hidden="true" />
+                      {active ? (
+                        <CheckCircle2 size={14} strokeWidth={1.85} className="shrink-0 text-money" aria-hidden="true" />
+                      ) : (
+                        <Clock size={14} strokeWidth={1.75} className="shrink-0 text-muted" aria-hidden="true" />
+                      )}
                       <span className="min-w-0 flex-1 font-medium text-ink">{layer}</span>
                       <span className="sr-only">{stateLabel}</span>
                       <span className="tnum text-muted">{number(calls)}</span>

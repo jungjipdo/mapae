@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ShieldCheck } from 'lucide-react';
 
 interface ProductWindowProps {
   pathLabel: string;
@@ -17,8 +18,8 @@ export function ProductWindow({ pathLabel, badge, children, className = '' }: Pr
       className={`overflow-hidden rounded-[18px] bg-card shadow-window ${className}`}
     >
       <div className="flex h-11 items-center justify-between gap-3 border-b border-line bg-side px-4">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="size-2 shrink-0 rounded-full bg-live" aria-hidden="true" />
+        <div className="flex min-w-0 items-center gap-2">
+          <ShieldCheck size={14} strokeWidth={1.7} className="shrink-0 text-muted" aria-hidden="true" />
           <span className="truncate font-mono text-[13px] text-muted">{pathLabel}</span>
         </div>
         {badge && <div className="shrink-0">{badge}</div>}

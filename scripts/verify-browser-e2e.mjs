@@ -230,14 +230,16 @@ async function run() {
       return btn90 && btn90.getAttribute('aria-pressed') === 'true';
     })()`, 'StoryDeck $90 button pressed');
 
-    // Advance to step 3 -> step 4 -> click Test one-tap freeze
+    // Advance to step 3 -> step 4 -> verify calm static explanatory Step 4 (no freeze test button!)
     for (const step of [3, 4]) {
       await cdp.eval(`document.querySelector('#how-it-works button[aria-label^="Next step"]').click()`);
       await cdp.waitFor(`document.querySelector('#how-it-works').innerText.includes('${step} / 4')`, `StoryDeck step ${step}`);
     }
-    await cdp.eval(`Array.from(document.querySelectorAll('#how-it-works button')).find(b => b.innerText.includes('Test one-tap freeze')).click()`);
-    await cdp.waitFor(`document.querySelector('#how-it-works').innerText.includes('Frozen') && document.querySelector('#how-it-works').innerText.includes('Restore active pass')`, 'StoryDeck freeze active');
-    console.log(`[1/14] Landing + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 slides -> PASS`);
+    const step4Text = await cdp.eval(`document.querySelector('#how-it-works').innerText`);
+    assert.ok(step4Text.includes('Cap & revoke'), `StoryDeck Step 4 tab title mismatch: ${step4Text}`);
+    assert.ok(step4Text.includes('Pre-sign ceiling enforcement') && step4Text.includes('Cross-chain pass revocation'), `StoryDeck Step 4 static explanation missing: ${step4Text}`);
+    assert.ok(!step4Text.includes('Test one-tap freeze'), `StoryDeck Step 4 should not render mock freeze toggle button`);
+    console.log(`[1/14] Landing + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 static Cap & revoke -> PASS`);
 
     // 1b. 375px / 390px Landing: zero horizontal overflow and the header "Open Console" button fully on-screen
     for (const width of [375, 390]) {

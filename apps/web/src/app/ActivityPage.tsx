@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Download, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Clock, Download, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
 import type { ActivityRecord, DateRangePreset, HspStepTrace, WorkspaceSnapshot } from '../domain/types';
 import {
@@ -118,9 +118,15 @@ function ActivityDrawer({
                 const done = step?.status === 'ok';
                 const blocked = step?.status === 'blocked';
                 return (
-                  <li key={key} className="relative grid min-h-10 grid-cols-[1rem_minmax(0,1fr)_auto] items-start gap-2.5 py-1">
-                    {index < stepOrder.length - 1 && <span className="absolute top-5 bottom-[-0.5rem] left-[0.46rem] w-px bg-line-strong" aria-hidden="true" />}
-                    <span className={`relative mt-1.5 ml-1 size-2 rounded-full ring-2 ring-card ${done ? 'bg-money' : blocked ? 'bg-warn' : 'bg-line-strong'}`} aria-hidden="true" />
+                  <li key={key} className="relative grid min-h-10 grid-cols-[1.125rem_minmax(0,1fr)_auto] items-start gap-2.5 py-1">
+                    {index < stepOrder.length - 1 && <span className="absolute top-5 bottom-[-0.5rem] left-[0.44rem] w-px bg-line-strong" aria-hidden="true" />}
+                    {done ? (
+                      <CheckCircle2 size={15} strokeWidth={1.9} className="relative mt-0.5 bg-card text-money" aria-hidden="true" />
+                    ) : blocked ? (
+                      <ShieldAlert size={15} strokeWidth={1.9} className="relative mt-0.5 bg-card text-warn" aria-hidden="true" />
+                    ) : (
+                      <Clock size={15} strokeWidth={1.75} className="relative mt-0.5 bg-card text-muted" aria-hidden="true" />
+                    )}
                     <span title={hasOrderDetails ? step?.detail : undefined}>
                       {t.activity.steps[key]}
                       <span className="ml-1.5 text-sm text-muted">{done ? t.activity.stepComplete : blocked ? t.activity.stepStopped : step ? t.activity.stepPending : '—'}</span>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Clock, Copy, ShieldCheck, ShieldOff } from 'lucide-react';
 import { formatUsd, useI18n } from '../i18n';
 import { AssistantLogo } from './AssistantLogo';
 
@@ -53,8 +53,13 @@ export function MandateCard({
       : status === 'pending'
         ? locale === 'ko' ? '승인 대기' : 'Pending approval'
         : locale === 'ko' ? '활성 위임장' : 'Active mandate';
-  const dotClass =
-    status === 'revoked' ? 'bg-[#ff6b70]' : status === 'pending' ? 'bg-[#f4b000]' : 'bg-[#34c48b]';
+  const statusBadgeClass =
+    status === 'revoked'
+      ? 'bg-[#ff6b70]/[0.14] text-[#ff9aa0] ring-1 ring-inset ring-[#ff6b70]/25'
+      : status === 'pending'
+        ? 'bg-[#f4b000]/[0.14] text-[#ffd166] ring-1 ring-inset ring-[#f4b000]/25'
+        : 'bg-[#34c48b]/[0.14] text-[#6ce3b3] ring-1 ring-inset ring-[#34c48b]/25';
+  const StatusIcon = status === 'revoked' ? ShieldOff : status === 'pending' ? Clock : ShieldCheck;
 
   async function copyToken() {
     try {
@@ -84,8 +89,8 @@ export function MandateCard({
           </div>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-2 rounded-[6px] bg-white/[0.07] px-2.5 py-1.5 text-[13px] font-medium text-[#e4e7ee]">
-          <span className={`size-2 rounded-full ${dotClass}`} aria-hidden="true" />
+        <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12.5px] font-medium ${statusBadgeClass}`}>
+          <StatusIcon size={13} strokeWidth={1.85} aria-hidden="true" />
           {statusLabel}
         </span>
       </div>
