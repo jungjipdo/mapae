@@ -106,7 +106,7 @@ export function SurfaceFrame({
     <div className="min-h-dvh min-w-0 bg-page text-ink">
       <header className="mx-auto flex w-full max-w-[44rem] items-center justify-between gap-3 px-4 py-4 sm:px-6">
         <a href="/" aria-label={t.brand.homeAria} className="rounded-[10px] px-1 py-1 hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent">
-          <BrandMark size={26} showWordmark />
+          <BrandMark size={30} showWordmark />
         </a>
         <div className="flex items-center gap-2">
           <LocaleToggle compact />

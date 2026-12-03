@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mapae-shell-v3';
+const CACHE_NAME = 'mapae-shell-v4';
 const BYPASS_PREFIXES = ['/api/', '/mcp', '/oauth/', '/merchants/', '/plugin/', '/.well-known/'];
 
 self.addEventListener('install', (event) => {

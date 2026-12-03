@@ -128,7 +128,8 @@ export function renderConsentPage(opts: {
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f0e0c; color: #f3eee3;
          font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; padding: 24px; }
   main { width: 100%; max-width: 420px; background: #181613; border: 1px solid #2e2a24; border-radius: 16px; padding: 28px; }
-  .brand { letter-spacing: .14em; text-transform: uppercase; font-size: 12px; color: #c9b48a; margin: 0 0 18px; }
+  .brand { display: inline-flex; align-items: center; gap: 9px; letter-spacing: .12em; text-transform: uppercase; font-size: 12px; font-weight: 600; color: #f3eee3; margin: 0 0 18px; }
+  .brand svg { display: block; flex-shrink: 0; border-radius: 999px; }
   h1 { font-size: 20px; margin: 0 0 8px; font-weight: 600; }
   p { margin: 0 0 14px; color: #cfc6b4; }
   dl { margin: 18px 0; padding: 14px 16px; background: #12110f; border: 1px solid #2a2620; border-radius: 12px; font-size: 13px; }
@@ -143,7 +144,7 @@ export function renderConsentPage(opts: {
 </head>
 <body>
 <main>
-  <p class="brand">Mapae</p>
+  <p class="brand"><svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><clipPath id="mc"><circle cx="32" cy="32" r="27"/></clipPath></defs><circle cx="32" cy="32" r="30" fill="#f3eee3"/><g clip-path="url(#mc)"><g transform="translate(2 1)"><path d="M17.6 66 L17 57 L15.5 49 L11.5 46 L16 42 L13 37.5 L18.5 34.5 L16.5 30 L22 28 L20.5 23.5 L25.5 22.5 L24.5 12.5 L29 19 L31.5 11 L34 19.5 C39.5 21.5 44.5 27.5 48.5 35 C50.3 38.6 49.2 43 45.2 43.2 C41.8 43.4 38.8 41 36.6 38.4 C34.6 44 34.6 50.5 36.5 57 L37.4 66 Z" fill="#181613"/><circle cx="34.6" cy="27" r="1.9" fill="#f3eee3"/><circle cx="46" cy="39.2" r="1.2" fill="#f3eee3"/></g></g></svg>Mapae</p>
   <h1>Link ${escapeHtml(opts.clientName)} to your Mapae workspace</h1>
   <p>This assistant will be able to request scoped, capped payment passes. Every pass still needs your out-of-band approval, and no wallet key ever leaves the Mapae signer.</p>
   <dl>

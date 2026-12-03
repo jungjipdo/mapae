@@ -105,7 +105,7 @@ export function LandingPage({
         <div className="mx-auto flex h-[72px] max-w-[1320px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-8">
             <a href="#top" className="focus-visible:outline-none">
-              <BrandMark size={28} />
+              <BrandMark size={32} />
             </a>
             <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">
               <button
@@ -534,7 +534,7 @@ export function LandingPage({
         {/* Clean Borderless Minimal Footer */}
         <footer className="flex flex-wrap items-center justify-between gap-6 px-2 pt-8 text-[14px] text-muted">
           <div className="flex items-center gap-4">
-            <BrandMark size={24} />
+            <BrandMark size={26} />
             <span>{snapshot.networkLabel}</span>
           </div>
           <nav aria-label="Footer" className="flex flex-wrap items-center gap-6 text-ink-2">

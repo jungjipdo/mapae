@@ -1,6 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="8" fill="#17171a"/>
-  <rect x="6" y="7" width="14" height="10" rx="2.5" stroke="#ffffff" stroke-width="1.8"/>
-  <rect x="12" y="15" width="14" height="10" rx="2.5" fill="#3e63dd" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="21.5" cy="20" r="1.5" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .ink { fill: #121316; }
+    .cut { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #f3f4f7; }
+      .cut { fill: #101216; }
+    }
+  </style>
+  <defs>
+    <clipPath id="c"><circle cx="32" cy="32" r="27"/></clipPath>
+  </defs>
+  <circle class="ink" cx="32" cy="32" r="30"/>
+  <g clip-path="url(#c)">
+    <g transform="translate(2 1)">
+      <path class="cut" d="M17.6 66 L17 57 L15.5 49 L11.5 46 L16 42 L13 37.5 L18.5 34.5 L16.5 30 L22 28 L20.5 23.5 L25.5 22.5 L24.5 12.5 L29 19 L31.5 11 L34 19.5 C39.5 21.5 44.5 27.5 48.5 35 C50.3 38.6 49.2 43 45.2 43.2 C41.8 43.4 38.8 41 36.6 38.4 C34.6 44 34.6 50.5 36.5 57 L37.4 66 Z"/>
+      <circle class="ink" cx="34.6" cy="27" r="1.9"/>
+      <circle class="ink" cx="46" cy="39.2" r="1.2"/>
+    </g>
+  </g>
 </svg>

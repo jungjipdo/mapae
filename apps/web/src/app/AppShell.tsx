@@ -312,7 +312,7 @@ export function AppShell({
       <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-line bg-side px-3.5 py-5 lg:flex">
         <div className="mb-6 flex items-center justify-between px-1.5">
           <button type="button" onClick={onBackLanding} aria-label={t.brand.homeAria} className="rounded-[10px] px-1.5 py-1 hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent">
-            <BrandMark size={26} showWordmark />
+            <BrandMark size={30} showWordmark />
           </button>
           <button
             type="button"
@@ -349,8 +349,8 @@ export function AppShell({
       <main className="min-w-0 flex-1 px-4 pb-10 sm:px-6 lg:px-8">
         <header className="relative z-10 grid min-w-0 gap-3 py-4 lg:flex lg:min-h-[76px] lg:items-center lg:justify-between">
           <div ref={menuRegion} className="flex min-w-0 items-center gap-2.5">
-            <button type="button" aria-label={t.brand.homeAria} onClick={onBackLanding} className="grid size-10 shrink-0 place-items-center rounded-[10px] hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent lg:hidden">
-              <BrandMark size={24} showWordmark={false} />
+            <button type="button" aria-label={t.brand.homeAria} onClick={onBackLanding} className="grid size-10 shrink-0 place-items-center rounded-full hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent lg:hidden">
+              <BrandMark size={28} showWordmark={false} />
             </button>
             <h1 className="min-w-0 truncate text-[24px] font-semibold tracking-[-0.022em] sm:text-[28px]">{t.nav[view]}</h1>
             <button
