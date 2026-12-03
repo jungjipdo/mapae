@@ -1,0 +1,36 @@
+{
+  "verifiedAt": "2026-12-02T17:24:17Z",
+  "environment": "local-anvil-chainId-133-ephemeral-port-50166",
+  "contracts": {
+    "LocalAnvilCCIPRouter": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+    "MapaeRegistry": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
+    "MapaeMirror": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0"
+  },
+  "mandates": {
+    "rootMandateId": "0xa3132f6c8de753ade581f194684be54197a8d2d8a31cdc9a31ee9ff85073c028",
+    "childMandateId": "0xdf151c99ae5e9b019012d3e53aa1ee22822861ca75f2ce00378888d2a34bc4fa",
+    "cumulativeSpentMicroUsdc": "100170000",
+    "receiptBatchCount": "1"
+  },
+  "transactions": {
+    "issue": "0x5a1d7b5706464a278642e5401cd005be6a71fcbfc11004618661072759eb6ccf",
+    "delegate": "0x7ec0d2b01a0fed233f7573a884c1ce1f2ee9cd06272e0c99403311fc92638998",
+    "consumeChild": "0xc84ae463c8a44bf9a07d068e1fdce52f6e6a0eba2189e6071a3831d679926284",
+    "consumeRoot": "0xbeafe848bfa669510b229d75a7b91ce2627549625098ca5ade1426162900a5b4",
+    "anchorReceipts": "0xc96b1dcfcba96191e4873d110755aed59826cc95bace5cdbf65051e67ba311e4",
+    "revokeAndPropagate": "0x3d0370b2cc3bbc3926b4a52e1ecaac3902bccc6437c3101958d12a053718f4be"
+  },
+  "verifiedSelectors": {
+    "ExceedsMapaeCap": "0xfd0c2856",
+    "MandateRevokedOnHSK": "0x6328e94f",
+    "SourceSenderNotAllowed": "0x17baccaf"
+  },
+  "assertions": {
+    "cumulativeCapEnforced": true,
+    "overCapRevertedWithExactSelector": true,
+    "receiptMerkleAnchoredAndReadBack": true,
+    "ccipRevocationMirrored": true,
+    "descendantBlockedOnMirrorWithExactSelector": true,
+    "spoofedRegistryRejectedOnMirror": true
+  }
+}
