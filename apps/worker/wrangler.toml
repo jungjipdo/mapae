@@ -13,10 +13,10 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*", "/mcp", "/merchants/*", "/plugin/*", "/.well-known/*"]
 
 [vars]
-MAPAE_NETWORK = "testnet"
+MAPAE_NETWORK = "mainnet"
 HSP_MODE = "sandbox"
 HSP_MCP_URL = "https://mcp-qa.hashkeymerchant.com/"
-MAPAE_REGISTRY_ADDRESS = "0x802e24b4663e25D3d8F00b5E76b577EDEDCE0318"
+MAPAE_REGISTRY_ADDRESS = "0x3a8460060904Fe4009C8dFde18D6F1c95Ab1e3D3"
 MAPAE_MIRROR_ADDRESS = "0xC878F6ea160433129f6733AFD50F6fE3E1f43d3a"
 
 [[durable_objects.bindings]]
