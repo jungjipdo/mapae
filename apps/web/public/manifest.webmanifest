@@ -1,0 +1,54 @@
+{
+  "name": "Mapae — AI Agent Payment Mandates",
+  "short_name": "Mapae",
+  "description": "Programmable payment mandates and cross-chain settlement controls for commercial AI assistants",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f5",
+  "theme_color": "#f7f7f5",
+  "categories": ["finance", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Mandates",
+      "short_name": "Mandates",
+      "url": "/app/mandates"
+    },
+    {
+      "name": "Activity",
+      "short_name": "Activity",
+      "url": "/app/activity"
+    }
+  ]
+}

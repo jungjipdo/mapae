@@ -1,0 +1,144 @@
+/* Mapae Design System — 16px root scale, 4-tier surfaces (L0..L3), Inter/Pretendard + IBM Plex Mono */
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --font-sans: "Inter", "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* 4-Tier Surface Palette (Light) */
+  --color-page: #f7f7f5;
+  --color-card: #ffffff;
+  --color-soft: #f0f0ed;
+  --color-side: #f3f3f0;
+  --color-obsidian: #101216;
+  --color-obsidian-soft: #1a1d24;
+
+  /* Ink & Hairlines */
+  --color-ink: #121316;
+  --color-ink-2: #43454d;
+  --color-muted: #666973;
+  --color-line: rgb(18 19 22 / 0.085);
+  --color-line-strong: rgb(18 19 22 / 0.16);
+
+  /* Semantic Roles */
+  --color-accent: #2f5bea;
+  --color-on-accent: #ffffff;
+  --color-money: #0d7a54;
+  --color-up: #0d7a54;
+  --color-down: #cc353c;
+  --color-warn: #b87c00;
+  --color-tip: #171a21;
+  --color-live: #12a150;
+
+  /* L2 Elevated Object Shadows (never paired with heavy borders) */
+  --shadow-card: 0 1px 2px rgb(18 19 22 / 0.04);
+  --shadow-window: 0 24px 48px -20px rgb(18 19 22 / 0.16), 0 2px 6px rgb(18 19 22 / 0.05), 0 0 0 1px rgb(18 19 22 / 0.07);
+  --shadow-pop: 0 18px 40px -12px rgb(18 19 22 / 0.22), 0 0 0 1px rgb(18 19 22 / 0.08);
+
+  /* Type Scale Tokens (16px root) */
+  --text-display: 4rem;
+  --text-display--line-height: 1.06;
+  --text-display--letter-spacing: -0.036em;
+  --text-display--font-weight: 600;
+
+  --text-title-1: 2.5rem;
+  --text-title-1--line-height: 1.15;
+  --text-title-1--letter-spacing: -0.028em;
+  --text-title-1--font-weight: 600;
+
+  --text-title-2: 1.75rem;
+  --text-title-2--line-height: 1.22;
+  --text-title-2--letter-spacing: -0.022em;
+  --text-title-2--font-weight: 600;
+
+  --text-title-3: 1.25rem;
+  --text-title-3--line-height: 1.35;
+  --text-title-3--letter-spacing: -0.015em;
+  --text-title-3--font-weight: 600;
+
+  --text-num-xl: 2.375rem;
+  --text-num-xl--line-height: 1.08;
+  --text-num-xl--letter-spacing: -0.032em;
+  --text-num-xl--font-weight: 600;
+
+  --text-num-lg: 1.75rem;
+  --text-num-lg--line-height: 1.15;
+  --text-num-lg--letter-spacing: -0.024em;
+  --text-num-lg--font-weight: 600;
+}
+
+:root[data-theme="dark"] {
+  --color-page: #0a0b0e;
+  --color-card: #121419;
+  --color-soft: #1a1d24;
+  --color-side: #0e1014;
+  --color-obsidian: #151820;
+  --color-obsidian-soft: #1f232e;
+  --color-ink: #f3f4f7;
+  --color-ink-2: #c5c8d1;
+  --color-muted: #8a8f9c;
+  --color-line: rgb(255 255 255 / 0.085);
+  --color-line-strong: rgb(255 255 255 / 0.16);
+  --color-accent: #7492ff;
+  --color-on-accent: #0a0b0e;
+  --color-money: #34c48b;
+  --color-up: #34c48b;
+  --color-down: #ff6b70;
+  --color-warn: #f4b000;
+  --color-tip: #232836;
+  --color-live: #34c48b;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-window: 0 28px 56px -18px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.09);
+  --shadow-pop: 0 20px 44px -10px rgb(0 0 0 / 0.72), 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-feature-settings: "cv11" 1, "ss01" 1;
+  scroll-behavior: smooth;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* Korean mode puts unified Pretendard Variable first so Latin + Hangul share baseline and x-height */
+html[lang="ko"] {
+  --font-sans: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+html[lang="ko"] h1,
+html[lang="ko"] h2 {
+  letter-spacing: -0.022em;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-page);
+  color: var(--color-ink);
+  line-height: 1.55;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
