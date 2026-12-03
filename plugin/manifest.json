@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "name": "mapae",
+  "display_name": "Mapae — AI Assistant Payment Mandate",
+  "tagline": "Give your AI assistant a scoped pass, never your wallet",
+  "version": "0.2.0",
+  "category": "payments",
+  "homepage": "https://mapae.web-three.net",
+  "console_url": "https://mapae.web-three.net/app",
+  "skill": "https://mapae.web-three.net/plugin/SKILL.md",
+  "openapi": "https://mapae.web-three.net/plugin/openapi.json",
+  "connection_paths": {
+    "remote_mcp": {
+      "transport": "streamable-http",
+      "endpoint": "https://mapae.web-three.net/mcp",
+      "tools": [
+        "mapae_request",
+        "mapae_quote",
+        "mapae_pay",
+        "mapae_status",
+        "mapae_close"
+      ]
+    },
+    "rest_api": {
+      "base_url": "https://mapae.web-three.net/api/v1",
+      "spec": "https://mapae.web-three.net/plugin/openapi.json"
+    },
+    "browser_checkout": {
+      "merchant_url": "https://mapae.web-three.net/merchants/homecraft/checkout",
+      "button_selector": "[data-mapae-merchant]"
+    },
+    "local_stdio": {
+      "command": "npx",
+      "args": ["-y", "mapae-mcp"],
+      "env": {
+        "MAPAE_MCP_URL": "https://mapae.web-three.net/mcp"
+      }
+    }
+  },
+  "security_model": {
+    "keys_in_assistant_vm": 0,
+    "credential_proxy": "Cloudflare Durable Object (MapaeSignerDO)",
+    "onchain_authority": "MapaeRegistry on HSK Chain (Testnet 133 / Mainnet 177)",
+    "cross_chain_kill_switch": "Chainlink CCIP -> MapaeMirror (Sepolia / Base)"
+  },
+  "compatibility": {
+    "commercial_assistants": [
+      "Claude Duet",
+      "OpenAI dots",
+      "Perplexity Computer",
+      "Gemini Spark",
+      "Grok Bot",
+      "Meta Muse",
+      "Pickle",
+      "Manus Cue"
+    ],
+    "developer_agents": ["Cursor", "Claude Code"]
+  }
+}

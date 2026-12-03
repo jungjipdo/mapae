@@ -1,0 +1,12 @@
+{
+  "name": "mapae-mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local stdio MCP shim that proxies AI assistants (Claude Desktop, Cursor, Codex) to a Mapae Remote MCP endpoint without holding any wallet keys locally.",
+  "bin": {
+    "mapae-mcp": "./bin/mapae-mcp.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/shim.test.mjs"
+  }
+}

@@ -1,0 +1,25 @@
+name = "mapae"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+routes = [
+  { pattern = "mapae.web-three.net", custom_domain = true }
+]
+
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[vars]
+MAPAE_NETWORK = "testnet"
+HSP_MODE = "sandbox"
+HSP_MCP_URL = "https://mcp-qa.hashkeymerchant.com/mcp"
+
+[[durable_objects.bindings]]
+name = "MAPAE_SIGNER"
+class_name = "MapaeSignerDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MapaeSignerDO"]
