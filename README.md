@@ -7,6 +7,7 @@
 *Task-scoped payment mandates, isolated 7-step HSP settlement, and Chainlink CCIP cross-chain kill-switch controls for commercial AI assistants on **HashKey Chain**.*
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-mapae.web--three.net-0d7a54?style=for-the-badge)](https://mapae.web-three.net)
+[![Watch Demo Video](https://img.shields.io/badge/Demo%20Video-2m%2042s%201080p-e5484d?style=for-the-badge)](https://github.com/jungjipdo/mapae/releases/download/v1.0.0/mapae-hackathon-demo.mp4)
 [![HashKey Chain](https://img.shields.io/badge/HashKey%20Chain-133%20%7C%20177-2f5bea?style=for-the-badge)](https://testnet-explorer.hskchain.net)
 [![MCP 2025-03-26](https://img.shields.io/badge/MCP-2025--03--26%20Streamable%20HTTP-101216?style=for-the-badge)](https://mapae.web-three.net/mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-666973?style=for-the-badge)](./LICENSE)
@@ -16,6 +17,33 @@
 <img src="./docs/evidence/landing-hero-1440-light.png" alt="Mapae Landing Hero — Disposable payment passes for commercial AI assistants" width="100%" />
 
 </div>
+
+---
+
+## Demo Video (`2m 42s` · `1080p 30fps`)
+
+<div align="center">
+
+<a href="https://github.com/jungjipdo/mapae/releases/download/v1.0.0/mapae-hackathon-demo.mp4">
+  <img src="./docs/evidence/demo-video-poster.png" alt="Watch Mapae 1080p Live Hackathon Demo Video (2m 42s)" width="100%" />
+</a>
+
+[![Play / Download MP4 (1080p · 16.8 MB)](https://img.shields.io/badge/%E2%96%B6%20Watch%20%2F%20Download%20Demo%20MP4-1080p%20%C2%B7%202m%2042s-2f5bea?style=for-the-badge)](https://github.com/jungjipdo/mapae/releases/download/v1.0.0/mapae-hackathon-demo.mp4)
+&nbsp;
+[![Repo File](https://img.shields.io/badge/Repository%20File-docs%2Fevidence%2Fmapae--hackathon--demo.mp4-101216?style=for-the-badge)](./docs/evidence/mapae-hackathon-demo.mp4)
+
+</div>
+
+| Timestamp | Scene | Live Proof Demonstrated |
+|---|---|---|
+| `0:00 – 0:24` | **Problem & Landing** | Why agent payments fail today + live `mapae.web-three.net` Hero & 10 supported commercial/dev assistants |
+| `0:24 – 0:44` | **4-Step StoryDeck** | Interactive mission cap (`$90`), silent HTTP 402 lookups, HSK cap enforcement, and 1-tap freeze |
+| `0:44 – 1:05` | **Overview, MCP & 1-Tap Approval** | Live console overview → Claude Duet Streamable HTTP MCP config → 1-tap approval minting scoped `mpt_` proxy token |
+| `1:05 – 1:29` | **End-to-End Mission & 7-Step HSP** | `⌘K` humidifier mission → 3× `$0.03` HTTP 402 auto-settled + `$100.08` 7-step HSP EIP-712 drawer + `$23.04` `Blocked · Cap` |
+| `1:29 – 1:43` | **Price-Drift Guardrail (`>5%`)** | Automatic `Held · Drift` protection → 1-tap `Approve drift` signing inside isolated `MapaeSignerDO` |
+| `1:43 – 2:01` | **Multi-Rail Treasury & CCIP Revoke** | Safe 2/3, Session Vault & EOA reservations → `mp_94a1` 1-tap revoke cascading via Chainlink CCIP to sub-agent `mp_94a2` |
+| `2:01 – 2:25` | **Live On-Chain Verification** | Blockscout `Exact Match` verified `MapaeRegistry.sol` (HSK Testnet `133`) & `MapaeMirror.sol` (Sepolia `11155111`) |
+| `2:25 – 2:42` | **5 Primitives & Verification Summary** | Full HashKey ecosystem architecture, test scoreboard (`16/16` unit/Foundry · `9/9` live HTTPS · `10/10` Chrome E2E) |
 
 ---
 
