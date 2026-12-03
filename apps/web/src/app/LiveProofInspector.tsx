@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { ArrowUpRight, BadgeCheck, FlaskConical, Layers, ShieldAlert, X } from 'lucide-react';
-import { LIVE_PROOF, shortHex } from '../data/liveProof';
+import { ArrowUpRight, BadgeCheck, Database, FlaskConical, Info, Layers, ShieldAlert, X } from 'lucide-react';
+import { hskAddressUrl, LIVE_PROOF, shortHex } from '../data/liveProof';
 import { useI18n } from '../i18n';
 import { StatusChip } from '../ui';
 import { CopyButton } from './passKit';
@@ -54,6 +54,14 @@ function ProofDialog({ onClose }: { onClose: () => void }) {
         </header>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
+          <section aria-labelledby="proof-architecture" data-testid="proof-architecture-note" className="rounded-xl border border-accent/25 bg-accent/[0.05] px-3 py-3">
+            <h3 id="proof-architecture" className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+              <Info size={14} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
+              {t.v2.proof.architecture}
+            </h3>
+            <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{p.architectureNote}</p>
+          </section>
+
           <dl className="rounded-xl border border-line px-3">
             <Row label={t.v2.proof.registry}>
               <a href={p.registry.url} target="_blank" rel="noreferrer" className={linkClass}>
@@ -68,6 +76,22 @@ function ProofDialog({ onClose }: { onClose: () => void }) {
                 <CopyButton text={p.mandateId} compact />
               </span>
             </Row>
+            <Row label={t.v2.proof.owner}>
+              <a href={hskAddressUrl(p.owner)} target="_blank" rel="noreferrer" className={linkClass} data-proof-owner={p.owner}>
+                <span className="wrap-anywhere">{p.owner}</span>
+                <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              </a>
+            </Row>
+            <Row label={t.v2.proof.agentSigner}>
+              <a href={hskAddressUrl(p.agentSigner)} target="_blank" rel="noreferrer" className={linkClass} data-proof-agent-signer={p.agentSigner}>
+                <span className="wrap-anywhere">{p.agentSigner}</span>
+                <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              </a>
+              {p.distinctOwnerAndAgent && <span className="ml-1.5 inline-block align-middle"><StatusChip label={t.v2.proof.distinct} tone="money" icon="active" /></span>}
+            </Row>
+            <Row label={t.v2.proof.salt}>
+              <code className="font-mono wrap-anywhere">{p.salt}</code>
+            </Row>
             <Row label={t.v2.proof.scope}>
               <code className="font-mono">{p.scope.merchant}</code>
               <span className="ml-1.5 text-muted">scopeHash {p.scope.scopeHashShort}</span>
@@ -75,17 +99,24 @@ function ProofDialog({ onClose }: { onClose: () => void }) {
             <Row label={t.v2.proof.cap}>
               <span className="tnum">${p.cap.usd.toFixed(2)} USDC</span>
               <span className="tnum ml-1.5 text-muted">({p.cap.microUsdc.toLocaleString('en-US')} micro-USDC)</span>
+              <span className="tnum mt-0.5 block text-muted">
+                {t.v2.proof.sealedRemaining}: {p.remainingAuthoritySealedMicros.toLocaleString('en-US')} micro-USDC
+              </span>
             </Row>
             <Row label={t.v2.proof.drift}>
               <span className="tnum font-medium">${p.drift.quotedUsd.toFixed(2)} {'->'} ${p.drift.liveUsd.toFixed(2)}</span>
               <span className="tnum ml-1.5 text-muted">(+{p.drift.pct}% / +{p.drift.bps.toLocaleString('en-US')} bps) · {t.v2.proof.driftHeld}</span>
+            </Row>
+            <Row label={t.v2.proof.driftApproval}>
+              <span data-proof-drift-approved-at={p.drift.ownerApprovedAt}>{t.v2.proof.driftSigned(p.drift.ownerApprovedAt, p.hsp.sepoliaIncludedAt)}</span>
+              <code className="mt-0.5 block font-mono text-[12px] text-muted wrap-anywhere">{shortHex(p.drift.eip191Signature, 14, 8)}</code>
             </Row>
           </dl>
 
           <section aria-labelledby="proof-hsp" className="rounded-xl border border-line px-3">
             <h3 id="proof-hsp" className="flex flex-wrap items-center gap-2 py-2.5 text-[14px] font-semibold">
               {t.v2.proof.hsp}
-              <StatusChip label={`${p.hsp.appName} · attribution_verified: true`} tone="money" icon="settled" />
+              <StatusChip label={`${p.hsp.appName} · app_key ${p.hsp.appKey} · ${p.hsp.mode}`} tone="accent" icon="active" />
             </h3>
             <dl className="border-t border-line">
               <Row label={t.v2.proof.flowId}>
@@ -94,11 +125,17 @@ function ProofDialog({ onClose }: { onClose: () => void }) {
                   <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
                 </a>
               </Row>
+              <Row label={t.v2.proof.attribution}>
+                <span data-proof-attribution-verified={String(p.hsp.attributionVerified)} className="text-ink-2">
+                  {t.v2.proof.attributionNote(p.hsp.priorFlowsAttributionVerified.verified, p.hsp.priorFlowsAttributionVerified.total)}
+                </span>
+              </Row>
               <Row label={t.v2.proof.sepoliaTx}>
-                <a href={p.hsp.sepoliaTxUrl} target="_blank" rel="noreferrer" className={linkClass}>
+                <a href={p.hsp.sepoliaTxUrl} target="_blank" rel="noreferrer" className={linkClass} data-proof-sepolia-tx={p.hsp.sepoliaTxHash}>
                   <span className="wrap-anywhere">{shortHex(p.hsp.sepoliaTxHash, 14, 8)}</span>
                   <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
                 </a>
+                <span className="tnum ml-1.5 text-muted">· {t.v2.proof.block} {p.hsp.sepoliaBlockNumber.toLocaleString('en-US')}</span>
               </Row>
               <Row label={t.v2.proof.settled}>
                 <span className="tnum font-medium">{p.hsp.tokenTotalRaw.toLocaleString('en-US')} micro-USDC</span>
@@ -117,31 +154,54 @@ function ProofDialog({ onClose }: { onClose: () => void }) {
                 <li key={tx.key} className="grid min-w-0 gap-1 border-b border-line py-2.5 last:border-b-0 sm:grid-cols-[14.5rem_minmax(0,1fr)] sm:gap-3">
                   <div className="min-w-0">
                     <div className="font-mono text-[13px] font-medium text-ink">{txLabel(tx.key)}</div>
-                    <div className="tnum text-[12px] text-muted">{t.v2.proof.block} {tx.block.toLocaleString('en-US')}</div>
+                    <div className="tnum text-[12px] text-muted">
+                      {t.v2.proof.block} {tx.block.toLocaleString('en-US')} · {tx.sender === 'owner' ? t.v2.proof.owner : t.v2.proof.agentSigner}
+                    </div>
                   </div>
                   <div className="min-w-0">
                     <a href={tx.url} target="_blank" rel="noreferrer" className={linkClass}>
                       <span className="wrap-anywhere">{shortHex(tx.txHash, 14, 8)}</span>
                       <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
                     </a>
-                    {tx.key === 'consume' && <div className="mt-0.5 font-mono text-[12px] text-muted wrap-anywhere">{tx.call}</div>}
+                    <div className="mt-0.5 font-mono text-[12px] text-muted wrap-anywhere">{tx.call}</div>
                   </div>
                 </li>
               ))}
             </ol>
           </section>
 
+          <section aria-labelledby="proof-mirror" className="rounded-xl border border-line px-3">
+            <h3 id="proof-mirror" className="py-2.5 text-[14px] font-semibold">{t.v2.proof.mirror}</h3>
+            <dl className="border-t border-line">
+              <Row label={p.ccipMirror.name}>
+                <a href={p.ccipMirror.url} target="_blank" rel="noreferrer" className={linkClass}>
+                  <span className="wrap-anywhere">{shortHex(p.ccipMirror.address, 12, 6)}</span>
+                  <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+                </a>
+                <span className="ml-1.5 text-muted">· {p.ccipMirror.network}</span>
+              </Row>
+              <Row label={t.v2.proof.mirrorBody}>
+                <a href={p.ccipMirror.configTxUrl} target="_blank" rel="noreferrer" className={linkClass} data-proof-mirror-config-tx={p.ccipMirror.configTxHash}>
+                  <span className="wrap-anywhere">{shortHex(p.ccipMirror.configTxHash, 14, 8)}</span>
+                  <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+                </a>
+                <span className="tnum mt-0.5 block font-mono text-[12px] text-muted">selector {p.ccipMirror.hskMainnetSelector}</span>
+              </Row>
+            </dl>
+          </section>
+
           <section aria-labelledby="proof-reverts">
             <h3 id="proof-reverts" className="mb-2 flex items-center gap-1.5 text-[14px] font-semibold">
               <ShieldAlert size={15} strokeWidth={1.75} className="text-down" aria-hidden="true" />
-              {t.v2.proof.reverts}
+              {t.v2.proof.reverts} ({p.reverts.length})
             </h3>
-            <ul className="flex flex-wrap gap-1.5">
+            <ul className="grid gap-1.5">
               {p.reverts.map((r) => (
-                <li key={r.name}>
-                  <span className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] bg-down/[0.07] px-2 py-1 font-mono text-[12.5px] text-ink ring-1 ring-inset ring-down/20">
+                <li key={r.id} data-proof-revert={r.id}>
+                  <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-[8px] bg-down/[0.07] px-2 py-1 font-mono text-[12.5px] text-ink ring-1 ring-inset ring-down/20">
                     <span className="wrap-anywhere">{r.name}{'args' in r && r.args ? `(${r.args})` : ''}</span>
                     <span className="text-muted">[{r.selector}]</span>
+                    <span className="font-sans text-[12px] text-muted">· {r.context}</span>
                   </span>
                 </li>
               ))}
@@ -166,10 +226,12 @@ export function SandboxProofStrip({
   open,
   onOpenChange,
   workspaceId,
+  isSampleData,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceId?: string;
+  isSampleData?: boolean;
 }) {
   const { t } = useI18n();
   return (
@@ -188,6 +250,15 @@ export function SandboxProofStrip({
             <Layers size={13} strokeWidth={1.75} className="shrink-0 text-money" aria-hidden="true" />
             {t.v2.sandbox.ready}
           </span>
+          {isSampleData && (
+            <span
+              data-testid="sample-data-pill"
+              className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/[0.1] px-2 py-0.5 text-[12px] font-medium text-ink"
+            >
+              <Database size={12} strokeWidth={1.75} className="shrink-0 text-warn" aria-hidden="true" />
+              {t.v2.honest.sampleData}
+            </span>
+          )}
           {workspaceId && (
             <span className="inline-flex min-w-0 items-center gap-1 text-muted">
               <span aria-hidden="true">·</span>

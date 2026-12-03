@@ -2,6 +2,7 @@ import {
   CHAINS,
   KRW_PER_USDC,
   krwToUsdcMicros,
+  type MapaeAuthorityStatus,
   type MapaePublicView,
   type MapaeRecord,
   type PaymentReceipt,
@@ -93,14 +94,18 @@ export interface WorkspaceMandate {
   ccipMessageId: string | null;
   ccipDestinations: Array<{
     chain: string;
-    status: 'none' | 'in_transit' | 'mirrored';
+    /** `simulated` = SANDBOX revoke (no CCIP message sent); `mirrored` only for a real propagated message */
+    status: 'none' | 'in_transit' | 'mirrored' | 'simulated';
   }>;
   disposablePassAddress?: string | null;
   requestId?: string | null;
   hskIssueTxHash?: string | null;
   ownerWalletAddress?: string | null;
-  sweepStatus?: 'active' | 'swept_to_owner' | 'revoked_swept';
-  sweptUsd?: number;
+  /** Non-custodial authority lifecycle (no owner funds are ever held or moved by Mapae) */
+  authorityStatus?: MapaeAuthorityStatus;
+  /** Unused cap authority (USD) released & sealed at close / revoke (0 while pending / active) */
+  releasedAuthorityUsd?: number;
+  hskIssueTxVerified?: boolean;
 }
 
 export interface WorkspaceActivity {
@@ -137,10 +142,17 @@ export interface WorkspaceMandateMeta {
   expiresLabel?: string;
 }
 
+/** Backfill for workspaces persisted before `createdAt` existed (keeps pre-existing owners valid). */
+export const LEGACY_WORKSPACE_CREATED_AT = '2020-01-01T00:00:00.000Z';
+
 export interface WorkspaceStoreState {
   seeded: boolean;
   workspaceRevision: number;
   ownerCookieSecret?: string;
+  /** ISO time this owner workspace was first created (never changed by reset) */
+  createdAt?: string;
+  /** true once a 1-time wallet SIWE (EIP-191) signature was verified for this workspace */
+  walletSiweBound?: boolean;
   wallets: WorkspaceWallet[];
   railStatuses: Record<string, 'Active' | 'Standby'>;
   mandateMeta: Record<string, WorkspaceMandateMeta>;
@@ -164,6 +176,8 @@ export interface WorkspaceSnapshotPayload {
   workspaceName: string;
   env: 'Live' | 'Sandbox';
   networkLabel: string;
+  /** true when the workspace shows seeded SANDBOX sample data (never true in LIVE mode) */
+  isSampleData: boolean;
   updatedAt: string;
   monthlyBudgetUsd: number;
   dailySpend: Array<{
@@ -421,6 +435,8 @@ export function createEmptyWorkspaceStoreState(mode: 'SANDBOX' | 'LIVE' = 'SANDB
   return {
     seeded: false,
     workspaceRevision: 1,
+    createdAt: new Date().toISOString(),
+    walletSiweBound: false,
     wallets,
     railStatuses: {
       'rail-hsp': 'Active',
@@ -439,12 +455,12 @@ function buildHspSteps(orderId: string, amountUsd: number, asset: string, digest
   const shortDigest = `${digest.slice(0, 6)}…${digest.slice(-4)}`;
   return [
     { step: 'create_order', status: 'ok', latencyMs: 42, detail: `${orderId} · $${amountUsd.toFixed(2)} ${asset}` },
-    { step: 'get_order', status: 'ok', latencyMs: 38, detail: 'payTo 0x3C44…93BC · 0 bps drift' },
+    { step: 'get_order', status: 'ok', latencyMs: 38, detail: 'payTo 0xca32…d139 · 0 bps drift' },
     { step: 'prepare_payment', status: 'ok', latencyMs: 29, detail: 'AP2 PaymentMandate · validBefore +15m' },
     { step: 'eip712_sign', status: 'ok', latencyMs: 18, detail: `Isolated Signer DO · ${shortDigest}` },
     { step: 'finalize_payment', status: 'ok', latencyMs: 61, detail: 'Mandate bound on HSP Gateway' },
     { step: 'submit_payment', status: 'ok', latencyMs: 114, detail: 'EIP-3009 transferWithAuthorization' },
-    { step: 'query_payment', status: 'ok', latencyMs: 52, detail: 'payment-finalized · HSK anchored' },
+    { step: 'query_payment', status: 'ok', latencyMs: 52, detail: 'simulated-finalized (sandbox sample · not anchored on-chain)' },
   ];
 }
 
@@ -483,7 +499,24 @@ function isoAtDayOffset(days: RollingDay[], offsetFromToday: number, hhmmss: str
   return `${days[idx].date}T${hhmmss}Z`;
 }
 
+/** Honest relabel for seeded sample rows: no fake tx hashes, reasons explicitly marked as sandbox samples. */
+function toHonestSampleActivity(a: WorkspaceActivity): WorkspaceActivity {
+  const reason = a.reason
+    .replace(/\s*·\s*HSK anchored/gi, '')
+    .replace(/\s*·\s*Mirrored on Sepolia/gi, ' · CCIP simulated');
+  return {
+    ...a,
+    settlementTx: null,
+    hskAnchorTx: null,
+    reason: /\(sandbox sample\)$/.test(reason) ? reason : `${reason} (sandbox sample)`,
+  };
+}
+
 function buildSeededActivities(days: RollingDay[], envTag: 'Live' | 'Sandbox'): WorkspaceActivity[] {
+  return buildRawSeededActivities(days, envTag).map(toHonestSampleActivity);
+}
+
+function buildRawSeededActivities(days: RollingDay[], envTag: 'Live' | 'Sandbox'): WorkspaceActivity[] {
   const mk = (
     offset: number,
     hhmmss: string,
@@ -1005,7 +1038,7 @@ export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
       revokedAt: null,
       ccipMessageId: null,
       ccipStatus: 'none',
-      hskTxHash: '0x62d046f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e2000111223344',
+      hskTxHash: null,
       merkleRoot: null,
     },
     {
@@ -1028,7 +1061,7 @@ export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
       revokedAt: null,
       ccipMessageId: null,
       ccipStatus: 'none',
-      hskTxHash: '0x71e046f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e2000211223344',
+      hskTxHash: null,
       merkleRoot: null,
     },
     {
@@ -1051,7 +1084,7 @@ export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
       revokedAt: null,
       ccipMessageId: null,
       ccipStatus: 'none',
-      hskTxHash: '0x88b046f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e2000311223344',
+      hskTxHash: null,
       merkleRoot: null,
     },
     {
@@ -1095,9 +1128,10 @@ export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
       status: 'revoked',
       parentMandateId: null,
       revokedAt: new Date(now - 6 * 3600 * 1000).toISOString(),
-      ccipMessageId: '0xcc1946f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e2cc0100000001',
-      ccipStatus: 'propagated',
-      hskTxHash: '0x52c046f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e2000511223344',
+      // Sandbox sample: revoke enforced locally, no CCIP message was ever sent
+      ccipMessageId: null,
+      ccipStatus: 'simulated',
+      hskTxHash: null,
       merkleRoot: null,
     },
   ];
@@ -1108,8 +1142,7 @@ export function createSeededEngineAndWorkspace(existingOwnerToken?: string): {
       engineState.tokenToMandate[m.proxyToken] = m.mandateId;
     }
   }
-  engineState.revokedOnMirror[CANONICAL_IDS.grokRevoked] =
-    '0xcc1946f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e2cc0100000001';
+  engineState.revokedOnMirror[CANONICAL_IDS.grokRevoked] = 'sandbox-simulated-revoke:sample';
 
   // Seed live held price-drift quote so clicking "Approve drift" executes real EIP-712 signing inside Signer DO!
   engineState.quotes['ord_hsp_c819d'] = {
@@ -1295,6 +1328,25 @@ export class WorkspaceStore {
     if (!Number.isFinite(this.state.workspaceRevision)) {
       this.state.workspaceRevision = 1;
     }
+    if (!this.state.createdAt || !Number.isFinite(Date.parse(this.state.createdAt))) {
+      this.state.createdAt = LEGACY_WORKSPACE_CREATED_AT;
+      this.dirty = true;
+    }
+  }
+
+  /** ISO creation time of this owner workspace */
+  getCreatedAt(): string {
+    return this.state.createdAt ?? LEGACY_WORKSPACE_CREATED_AT;
+  }
+
+  isWalletSiweBound(): boolean {
+    return this.state.walletSiweBound === true;
+  }
+
+  markWalletSiweBound(): void {
+    if (this.state.walletSiweBound === true) return;
+    this.state.walletSiweBound = true;
+    this.markDirty();
   }
 
   private markDirty(): void {
@@ -1322,9 +1374,14 @@ export class WorkspaceStore {
   replaceState(next: WorkspaceStoreState): void {
     const prevSecret = this.state.ownerCookieSecret;
     const nextRev = this.state.workspaceRevision + 1;
+    const prevCreatedAt = this.state.createdAt;
+    const prevSiwe = this.state.walletSiweBound === true;
     this.state = {
       ...next,
       ownerCookieSecret: next.ownerCookieSecret ?? prevSecret,
+      // Workspace identity (age + wallet binding) survives a sandbox data reset
+      createdAt: prevCreatedAt ?? next.createdAt ?? LEGACY_WORKSPACE_CREATED_AT,
+      walletSiweBound: prevSiwe || next.walletSiweBound === true,
       workspaceRevision: nextRev,
     };
     this.dirty = true;
@@ -1638,12 +1695,14 @@ export class WorkspaceStore {
           Array.from(new Set(m.allowedCategories.map((c) => mapCategoryLabel(c))));
         const capUsd = microsToUsd(m.budgetUsdcMicros);
         const spentUsd = microsToUsd(m.spentUsdcMicros);
-        const ccipStatus: 'none' | 'in_transit' | 'mirrored' =
-          m.ccipStatus === 'propagated'
-            ? 'mirrored'
-            : m.ccipStatus === 'dispatched'
-              ? 'in_transit'
-              : 'none';
+        const ccipStatus: 'none' | 'in_transit' | 'mirrored' | 'simulated' =
+          m.ccipStatus === 'simulated' || (envTag === 'Sandbox' && m.ccipStatus === 'propagated')
+            ? 'simulated'
+            : m.ccipStatus === 'propagated'
+              ? 'mirrored'
+              : m.ccipStatus === 'dispatched'
+                ? 'in_transit'
+                : 'none';
         const dests =
           m.parentMandateId !== null && m.parentMandateId !== undefined
             ? [{ chain: 'Ethereum Sepolia', status: ccipStatus }]
@@ -1674,18 +1733,21 @@ export class WorkspaceStore {
           createdAt: m.createdAt,
           status: mapStatusForMandate(m.status),
           proxyTokenPreview: m.proxyTokenPreview,
-          hskTxHash: m.hskIssueTxHash ?? m.hskTxHash ?? null,
+          // NEVER surface an unverified owner-submitted tx as the anchor hash
+          hskTxHash: m.hskIssueTxVerified === true ? (m.hskIssueTxHash ?? null) : (m.hskTxHash ?? null),
           ccipMessageId: m.ccipMessageId ?? null,
           ccipDestinations: dests,
           disposablePassAddress: m.disposablePassAddress ?? null,
           requestId: m.requestId ?? null,
           hskIssueTxHash: m.hskIssueTxHash ?? null,
           ownerWalletAddress: m.ownerWalletAddress ?? null,
-          sweepStatus: m.sweepStatus ?? 'active',
-          sweptUsd:
-            typeof m.sweptAmountKrw === 'number'
-              ? Number((m.sweptAmountKrw / KRW_PER_USDC).toFixed(2))
+          authorityStatus: m.authorityStatus ?? 'active',
+          releasedAuthorityUsd:
+            (m.authorityStatus === 'sealed_closed' || m.authorityStatus === 'sealed_revoked') &&
+            typeof m.releasedAuthorityKrw === 'number'
+              ? Number((m.releasedAuthorityKrw / KRW_PER_USDC).toFixed(2))
               : 0,
+          ...(typeof m.hskIssueTxVerified === 'boolean' ? { hskIssueTxVerified: m.hskIssueTxVerified } : {}),
         };
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1711,10 +1773,10 @@ export class WorkspaceStore {
     });
 
     const chainCfg = onchain.network === 'mainnet' ? CHAINS.hskMainnet : CHAINS.hskTestnet;
-    const networkLabel =
-      onchain.network === 'mainnet'
-        ? `HSK Chain ${chainCfg.chainId} · Base`
-        : `HSK Chain ${chainCfg.chainId} · Sepolia`;
+    const networkLabel = `${onchain.network === 'mainnet' ? 'HSK Mainnet' : 'HSK Testnet'} ${chainCfg.chainId} · ${
+      envTag === 'Sandbox' ? 'Sandbox' : 'Live'
+    }`;
+    const isSampleData = envTag === 'Sandbox' && this.state.seeded === true;
 
     return {
       workspaceId,
@@ -1722,6 +1784,7 @@ export class WorkspaceStore {
       workspaceName: 'Acme Treasury',
       env: envTag,
       networkLabel,
+      isSampleData,
       updatedAt: 'Updated just now',
       monthlyBudgetUsd: 2000,
       dailySpend,

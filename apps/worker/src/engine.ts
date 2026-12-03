@@ -4,6 +4,8 @@ import {
   krwToUsdcMicros,
   type ArchitectureEvent,
   type HspQuote,
+  KRW_PER_USDC,
+  type MapaeAuthorityStatus,
   type MapaeIssueRequest,
   type MapaePublicView,
   type MapaeRecord,
@@ -13,6 +15,7 @@ import {
 import {
   computeMerkleRoot,
   deriveDisposablePassAddress,
+  deriveDisposablePassPrivateKey,
   deterministicBytes32,
   generateProxyToken,
   randomHex,
@@ -73,7 +76,93 @@ export interface ApprovedIssueParams extends MapaeIssueRequest {
   passSalt?: string;
   requestId?: string | null;
   hskIssueTxHash?: string | null;
+  hskIssueTxVerified?: boolean;
   ownerWalletAddress?: string | null;
+  /** Exact 6-decimal USDC cap (e.g. "150000000" for $150) when the caller supplied capUsd */
+  budgetUsdcMicros?: string;
+}
+
+/** Strict spending-category allowlist (anything else → 400 INVALID_CATEGORY) */
+export const ALLOWED_CATEGORIES: ReadonlySet<string> = new Set(['review_api', 'shopping', 'cloud']);
+export const MIN_CAP_USD = 0.01;
+export const MAX_CAP_USD = 10_000;
+export const MIN_BUDGET_KRW = 1;
+export const MAX_BUDGET_KRW = 15_000_000;
+export const MIN_TTL_HOURS = 1;
+export const MAX_TTL_HOURS = 168;
+
+/** Validate a single category against the strict allowlist. */
+export function assertAllowedCategory(raw: unknown): string {
+  if (typeof raw !== 'string' || !ALLOWED_CATEGORIES.has(raw)) throw new Error('INVALID_CATEGORY');
+  return raw;
+}
+
+/** Validate a category list (deduplicated, every entry allowlisted). Returns undefined when omitted. */
+export function normalizeAllowedCategories(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > ALLOWED_CATEGORIES.size * 4) throw new Error('INVALID_CATEGORY');
+  const out: string[] = [];
+  for (const entry of raw) {
+    const c = assertAllowedCategory(entry);
+    if (!out.includes(c)) out.push(c);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/** Narrow default scope when the caller omits allowedCategories (never blindly all categories). */
+export function defaultAllowedCategories(category: string): string[] {
+  return category === 'shopping' ? ['shopping', 'review_api'] : [category];
+}
+
+/** Validate TTL hours: integer in [1, 168]. */
+export function assertTtlHours(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isSafeInteger(n) || n < MIN_TTL_HOURS || n > MAX_TTL_HOURS) throw new Error('INVALID_TTL');
+  return n;
+}
+
+/**
+ * Resolve a spending cap from `capUsd` (preferred, exact micro-USDC) or `budgetKrw`.
+ * Returns undefined when neither is supplied. Out-of-range → INVALID_BUDGET_RANGE.
+ */
+export function resolveCapInput(input: {
+  capUsd?: unknown;
+  budgetKrw?: unknown;
+}): { budgetKrw: number; budgetUsdcMicros?: string } | undefined {
+  if (input.capUsd !== undefined && input.capUsd !== null) {
+    const capUsd = typeof input.capUsd === 'number' ? input.capUsd : Number(input.capUsd);
+    if (typeof input.capUsd === 'boolean' || !Number.isFinite(capUsd)) throw new Error('INVALID_BUDGET_RANGE');
+    if (capUsd < MIN_CAP_USD || capUsd > MAX_CAP_USD) throw new Error('INVALID_BUDGET_RANGE');
+    const budgetUsdcMicros = String(Math.round(capUsd * 1_000_000));
+    const budgetKrw = Math.max(MIN_BUDGET_KRW, Math.round(capUsd * KRW_PER_USDC));
+    return { budgetKrw, budgetUsdcMicros };
+  }
+  if (input.budgetKrw !== undefined && input.budgetKrw !== null) {
+    const budgetKrw = typeof input.budgetKrw === 'number' ? input.budgetKrw : Number(input.budgetKrw);
+    if (!Number.isSafeInteger(budgetKrw)) throw new Error('INVALID_BUDGET_KRW');
+    if (budgetKrw < MIN_BUDGET_KRW || budgetKrw > MAX_BUDGET_KRW) throw new Error('INVALID_BUDGET_RANGE');
+    return { budgetKrw };
+  }
+  return undefined;
+}
+
+function assertBudgetKrwRange(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw new Error('INVALID_BUDGET_KRW');
+  if (n < MIN_BUDGET_KRW || n > MAX_BUDGET_KRW) throw new Error('INVALID_BUDGET_RANGE');
+  return n;
+}
+
+const USDC_MICROS_RE = /^[1-9][0-9]{0,15}$/;
+
+function normalizeBudgetMicros(raw: string | undefined, budgetKrw: number): string {
+  if (raw === undefined) return krwToUsdcMicros(budgetKrw);
+  if (typeof raw !== 'string' || !USDC_MICROS_RE.test(raw)) throw new Error('INVALID_BUDGET_RANGE');
+  const micros = BigInt(raw);
+  if (micros < BigInt(MIN_CAP_USD * 1_000_000) || micros > BigInt(MAX_CAP_USD * 1_000_000)) {
+    throw new Error('INVALID_BUDGET_RANGE');
+  }
+  return raw;
 }
 
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -91,11 +180,24 @@ export function normalizeOptionalAddress(value: unknown): string | null {
   return value.toLowerCase();
 }
 
-function sweepStatusFor(status: MapaeRecord['status']): NonNullable<MapaeRecord['sweepStatus']> {
-  if (status === 'revoked') return 'revoked_swept';
-  if (status === 'closed') return 'swept_to_owner';
-  return 'active';
+/** Non-custodial authority lifecycle derived from the mandate status (no funds are ever moved). */
+export function authorityStatusFor(status: MapaeRecord['status']): MapaeAuthorityStatus {
+  switch (status) {
+    case 'pending_approval':
+      return 'pending';
+    case 'closed':
+      return 'sealed_closed';
+    case 'revoked':
+      return 'sealed_revoked';
+    case 'expired':
+      return 'expired';
+    default:
+      return 'active';
+  }
 }
+
+const SANDBOX_SETTLED_REASON_AUTO = 'Auto-settled within delegated cap (sandbox simulation)';
+const SANDBOX_SETTLED_REASON_HSP = 'Settled via HSP 7-step EIP-712 (sandbox simulation · off-chain)';
 
 export interface PaymentPolicyHooks {
   /** Atomically validate & reserve wallet/rail balance BEFORE async settlement. Returns error reason or null. */
@@ -141,8 +243,12 @@ export function escapeCsvCell(raw: string): string {
 
 export function toPublicMapaeView(m: MapaeRecord): MapaePublicView {
   const { proxyToken, ...rest } = m;
+  const authorityStatus = authorityStatusFor(m.status);
+  const sealed = authorityStatus === 'sealed_closed' || authorityStatus === 'sealed_revoked';
   return {
     ...rest,
+    authorityStatus,
+    releasedAuthorityKrw: sealed ? (m.releasedAuthorityKrw ?? Math.max(0, m.budgetKrw - m.spentKrw)) : 0,
     hasProxyToken: Boolean(proxyToken),
     proxyTokenPreview: proxyToken ? `${proxyToken.slice(0, 7)}••••` : null,
   };
@@ -201,18 +307,52 @@ export class MapaeEngine {
       if (!m.disposablePassAddress) {
         m.disposablePassAddress = this.derivePassAddress(this.state.passSalts[m.mandateId] ?? m.mandateId);
       }
-      if (!m.sweepStatus) {
-        m.sweepStatus = sweepStatusFor(m.status);
-        if (m.sweepStatus !== 'active' && m.sweptAmountKrw === undefined) {
-          m.sweptAmountKrw = Math.max(0, m.budgetKrw - m.spentKrw);
+      // Migrate legacy custodial-sounding fields to the honest non-custodial authority lifecycle
+      const legacy = m as MapaeRecord & { sweepStatus?: unknown; sweptAmountKrw?: unknown };
+      delete legacy.sweepStatus;
+      delete legacy.sweptAmountKrw;
+      m.authorityStatus = authorityStatusFor(m.status);
+      if (m.authorityStatus === 'sealed_closed' || m.authorityStatus === 'sealed_revoked') {
+        if (m.releasedAuthorityKrw === undefined) m.releasedAuthorityKrw = Math.max(0, m.budgetKrw - m.spentKrw);
+      } else {
+        m.releasedAuthorityKrw = 0;
+      }
+      if (this.hsp.mode === 'SANDBOX') {
+        // SANDBOX never claims on-chain artifacts: drop legacy synthesized issue/CCIP hashes
+        m.hskTxHash = null;
+        if (m.ccipStatus === 'propagated' || m.ccipStatus === 'dispatched') {
+          m.ccipStatus = 'simulated';
+        }
+        if (m.ccipStatus === 'simulated') m.ccipMessageId = null;
+      }
+    }
+    if (this.hsp.mode === 'SANDBOX') {
+      for (const r of this.state.receipts) {
+        if (r.mode !== 'SANDBOX') continue;
+        if (r.settlementTxHash) {
+          r.sandboxSettlementRef = r.sandboxSettlementRef ?? r.settlementTxHash;
+          delete r.settlementTxHash;
+        }
+        if (r.hskAnchorTxHash) {
+          r.sandboxAnchorRef = r.sandboxAnchorRef ?? r.hskAnchorTxHash;
+          delete r.hskAnchorTxHash;
+        }
+        if (r.decision === 'settled' || r.decision === 'auto_settled') {
+          r.onchainAnchored = false;
+          if (/HSK anchored/i.test(r.reason) || !/sandbox/i.test(r.reason)) {
+            r.reason = r.microFoldable ? SANDBOX_SETTLED_REASON_AUTO : SANDBOX_SETTLED_REASON_HSP;
+          }
         }
       }
     }
   }
 
+  private vaultSecret(): string {
+    return this.passVaultSecretOverride ?? this.state.passVaultSeed ?? 'mapae-ephemeral';
+  }
+
   private derivePassAddress(salt: string): string {
-    const secret = this.passVaultSecretOverride ?? this.state.passVaultSeed ?? 'mapae-ephemeral';
-    return deriveDisposablePassAddress(secret, salt);
+    return deriveDisposablePassAddress(this.vaultSecret(), salt);
   }
 
   /** Derive a fresh disposable pass address for a salt (e.g. a CIBA requestId). Key never leaves this process. */
@@ -324,19 +464,17 @@ export class MapaeEngine {
     if (extra.disposablePassAddress !== undefined && extra.disposablePassAddress !== null) {
       if (!EVM_ADDRESS_RE.test(extra.disposablePassAddress)) throw new Error('INVALID_DISPOSABLE_PASS_ADDRESS');
     }
-    const budgetKrw = assertPositiveSafeInt(req.budgetKrw, 'INVALID_BUDGET_KRW');
-    const ttlHours = req.ttlHours !== undefined ? assertPositiveSafeInt(req.ttlHours, 'INVALID_TTL') : 12;
+    const budgetKrw = assertBudgetKrwRange(req.budgetKrw);
+    const budgetUsdcMicros = normalizeBudgetMicros(extra.budgetUsdcMicros, budgetKrw);
+    const ttlHours = req.ttlHours !== undefined ? assertTtlHours(req.ttlHours) : 12;
+    const category = assertAllowedCategory(req.category);
+    const allowedCategories = normalizeAllowedCategories(req.allowedCategories) ?? defaultAllowedCategories(category);
     const driftThresholdBps =
       req.driftThresholdBps !== undefined ? assertPositiveSafeInt(req.driftThresholdBps, 'INVALID_DRIFT_BPS') : 500;
 
     const now = Date.now();
     const mandateId = deterministicBytes32(`mapae:${req.assistantName}:${req.task}:${now}:${randomHex(8)}`);
     const horseGrade = horseGradeForBudgetKrw(budgetKrw);
-    const budgetUsdcMicros = krwToUsdcMicros(budgetKrw);
-    const allowedCategories =
-      req.allowedCategories && req.allowedCategories.length > 0
-        ? req.allowedCategories
-        : [req.category, 'review_api'];
 
     const passSalt = extra.passSalt ?? mandateId;
     const record: MapaeRecord = {
@@ -344,7 +482,7 @@ export class MapaeEngine {
       proxyToken: null,
       assistantName: req.assistantName,
       task: req.task,
-      category: req.category,
+      category,
       allowedCategories,
       horseGrade,
       budgetKrw,
@@ -364,8 +502,12 @@ export class MapaeEngine {
       disposablePassAddress: extra.disposablePassAddress ?? this.derivePassAddress(passSalt),
       requestId: extra.requestId ?? null,
       hskIssueTxHash,
+      ...(hskIssueTxHash && typeof extra.hskIssueTxVerified === 'boolean'
+        ? { hskIssueTxVerified: extra.hskIssueTxVerified }
+        : {}),
       ownerWalletAddress,
-      sweepStatus: 'active',
+      authorityStatus: 'pending',
+      releasedAuthorityKrw: 0,
     };
 
     this.state.mapaes[mandateId] = record;
@@ -391,13 +533,21 @@ export class MapaeEngine {
   /** Attach CIBA / 1-time wallet anchoring metadata to an existing mandate (owner-side). */
   attachPassMetadata(
     mandateId: string,
-    meta: { requestId?: string | null; hskIssueTxHash?: unknown; ownerWalletAddress?: unknown },
+    meta: {
+      requestId?: string | null;
+      hskIssueTxHash?: unknown;
+      hskIssueTxVerified?: boolean;
+      ownerWalletAddress?: unknown;
+    },
   ): MapaeRecord {
     const m = this.state.mapaes[mandateId];
     if (!m) throw new Error('MAPAE_NOT_FOUND');
     if (meta.requestId !== undefined) m.requestId = meta.requestId;
     const tx = normalizeOptionalTxHash(meta.hskIssueTxHash);
-    if (tx) m.hskIssueTxHash = tx;
+    if (tx) {
+      m.hskIssueTxHash = tx;
+      if (typeof meta.hskIssueTxVerified === 'boolean') m.hskIssueTxVerified = meta.hskIssueTxVerified;
+    }
     const addr = normalizeOptionalAddress(meta.ownerWalletAddress);
     if (addr) m.ownerWalletAddress = addr;
     this.markDirty();
@@ -411,6 +561,9 @@ export class MapaeEngine {
     ownerSessionToken: string | undefined,
     mandateId: string,
     overrideBudgetKrw?: number,
+    overrideBudgetUsdcMicros?: string,
+    overrideTtlHours?: number,
+    overrideAllowedCategories?: string[],
   ): MapaeRecord {
     this.verifyOwnerSession(ownerSessionToken);
     const m = this.state.mapaes[mandateId];
@@ -418,21 +571,39 @@ export class MapaeEngine {
     if (m.status !== 'pending_approval') throw new Error(`INVALID_STATE:${m.status}`);
     if (Date.parse(m.expiresAt) <= Date.now()) {
       m.status = 'expired';
+      m.authorityStatus = 'expired';
       this.markDirty();
       throw new Error('MAPAE_EXPIRED');
     }
 
     if (overrideBudgetKrw !== undefined) {
-      const validOverride = assertPositiveSafeInt(overrideBudgetKrw, 'INVALID_BUDGET_KRW');
+      const validOverride = assertBudgetKrwRange(overrideBudgetKrw);
       m.budgetKrw = validOverride;
       m.horseGrade = horseGradeForBudgetKrw(validOverride);
-      m.budgetUsdcMicros = krwToUsdcMicros(validOverride);
+      m.budgetUsdcMicros = normalizeBudgetMicros(overrideBudgetUsdcMicros, validOverride);
+    }
+    if (overrideTtlHours !== undefined) {
+      const validTtl = assertTtlHours(overrideTtlHours);
+      m.expiresAt = new Date(Date.now() + validTtl * 3_600_000).toISOString();
+    }
+    if (overrideAllowedCategories !== undefined) {
+      const normalized = normalizeAllowedCategories(overrideAllowedCategories);
+      if (normalized && normalized.length > 0) {
+        m.allowedCategories = normalized;
+        if (!m.allowedCategories.includes(m.category)) {
+          m.category = m.allowedCategories[0];
+        }
+      }
     }
 
     const proxyToken = generateProxyToken();
     m.proxyToken = proxyToken;
     m.status = 'active';
-    m.hskTxHash = deterministicBytes32(`hsk-issue:${mandateId}:${m.budgetUsdcMicros}`);
+    m.authorityStatus = 'active';
+    m.releasedAuthorityKrw = 0;
+    // The server never submits MapaeRegistry.issue itself: never synthesize an issue tx hash.
+    // A REAL owner-wallet tx (if any) lives in `hskIssueTxHash`.
+    m.hskTxHash = null;
     this.state.tokenToMandate[proxyToken] = mandateId;
     this.markDirty();
 
@@ -441,14 +612,13 @@ export class MapaeEngine {
       '모바일 1탭 승인 및 대리 토큰 발급',
       `비서 VM 키 0개 · 대리 토큰 ${proxyToken.slice(0, 10)}•••• 발급`,
       'ok',
-      m.hskTxHash,
     );
     this.logEvent(
       'hsk_ccip',
-      'MapaeRegistry.issue 온체인 기록',
+      this.hsp.mode === 'SANDBOX' ? 'MapaeRegistry.issue 정책 기록 (샌드박스 · 온체인 미기록)' : 'MapaeRegistry.issue 정책 기록',
       `말 ${m.horseGrade}필 · 누적 한도 ${m.budgetUsdcMicros} micro-USDC`,
       'ok',
-      m.hskTxHash,
+      m.hskIssueTxHash ?? undefined,
     );
     return m;
   }
@@ -521,7 +691,7 @@ export class MapaeEngine {
     subAgentName: string,
     subBudgetKrw: number,
   ): MapaeRecord {
-    const validSubBudget = assertPositiveSafeInt(subBudgetKrw, 'INVALID_BUDGET_KRW');
+    const validSubBudget = assertBudgetKrwRange(subBudgetKrw);
     const parent = this.state.mapaes[parentMandateId];
     if (!parent) throw new Error('PARENT_NOT_FOUND');
 
@@ -569,13 +739,14 @@ export class MapaeEngine {
       revokedAt: null,
       ccipMessageId: null,
       ccipStatus: 'none',
-      hskTxHash: deterministicBytes32(`hsk-delegate:${parentMandateId}:${childId}`),
+      hskTxHash: null,
       merkleRoot: null,
       disposablePassAddress: this.derivePassAddress(childId),
       requestId: null,
       hskIssueTxHash: null,
       ownerWalletAddress: parent.ownerWalletAddress ?? null,
-      sweepStatus: 'active',
+      authorityStatus: 'active',
+      releasedAuthorityKrw: 0,
     };
 
     this.state.mapaes[childId] = child;
@@ -584,17 +755,22 @@ export class MapaeEngine {
     this.markDirty();
     this.logEvent(
       'hsk_ccip',
-      'MapaeRegistry.delegate 하위 마패 위임',
+      this.hsp.mode === 'SANDBOX' ? 'MapaeRegistry.delegate 하위 마패 위임 (샌드박스)' : 'MapaeRegistry.delegate 하위 마패 위임',
       `${subAgentName} · 한도 ₩${validSubBudget.toLocaleString('ko-KR')}`,
       'ok',
-      child.hskTxHash ?? undefined,
     );
     return child;
   }
 
   async createQuote(params: { merchantId: string; sku?: string }): Promise<HspQuote> {
+    // Own-property lookup only: `constructor` / `__proto__` / `toString` must never resolve to a merchant
+    if (
+      typeof params.merchantId !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(DEMO_MERCHANTS, params.merchantId)
+    ) {
+      throw new Error('UNKNOWN_MERCHANT');
+    }
     const merchant = DEMO_MERCHANTS[params.merchantId];
-    if (!merchant) throw new Error(`UNKNOWN_MERCHANT:${params.merchantId}`);
 
     let item = merchant.items[0];
     if (params.sku !== undefined && params.sku !== '') {
@@ -666,7 +842,9 @@ export class MapaeEngine {
     const quote = this.state.quotes[params.orderId];
     if (!quote) throw new Error('QUOTE_NOT_FOUND');
 
-    const merchant = DEMO_MERCHANTS[quote.merchantId];
+    const merchant = Object.prototype.hasOwnProperty.call(DEMO_MERCHANTS, quote.merchantId)
+      ? DEMO_MERCHANTS[quote.merchantId]
+      : undefined;
     const microFoldable =
       merchant?.items.some((i) => i.title === quote.itemSummary && i.microFoldable) ??
       quote.category === 'review_api';
@@ -704,6 +882,22 @@ export class MapaeEngine {
       return receipt;
     };
 
+    // 0. Strict idempotent retry recovery (same mandateId + orderId + idempotencyKey) runs FIRST so a retry of an
+    //    ALREADY-SETTLED order returns its original receipt even after close / revoke / expiry (no new charge, no
+    //    spurious blocked receipt). New orders still go through every check below.
+    if (normalizedIdempotencyKey) {
+      const priorSettled = this.state.receipts.find(
+        (r) =>
+          r.mandateId === mandateId &&
+          r.orderId === quote.orderId &&
+          r.idempotencyKey === normalizedIdempotencyKey &&
+          (r.decision === 'settled' || r.decision === 'auto_settled'),
+      );
+      if (priorSettled) {
+        return { ...priorSettled, idempotentReplay: true };
+      }
+    }
+
     // 1. Strict ancestor chain & expiration check
     const chain = this.getAncestorChain(mandateId);
     const now = Date.now();
@@ -739,19 +933,7 @@ export class MapaeEngine {
       return makeBlockedReceipt('blocked_scope', reason);
     }
 
-    // 4. Strict idempotent retry recovery (same mandateId + orderId + idempotencyKey) & global order replay guard
-    if (normalizedIdempotencyKey) {
-      const priorSettled = this.state.receipts.find(
-        (r) =>
-          r.mandateId === mandateId &&
-          r.orderId === quote.orderId &&
-          r.idempotencyKey === normalizedIdempotencyKey &&
-          (r.decision === 'settled' || r.decision === 'auto_settled'),
-      );
-      if (priorSettled) {
-        return { ...priorSettled, idempotentReplay: true };
-      }
-    }
+    // 4. Global order replay guard (idempotent retries were already answered in step 0)
     if (this.state.consumedOrders[quote.orderId] || this.state.pendingReconciliations[quote.orderId]) {
       const reason = `OrderAlreadyConsumed · duplicate order ${quote.orderId}`;
       this.logEvent('hsk_ccip', '중복 주문 차단', reason, 'blocked');
@@ -827,11 +1009,19 @@ export class MapaeEngine {
       this.markDirty();
     };
 
+    // Per-mandate isolated signer: the disposable pass key is derived in-process for this settlement only
+    // (never persisted, logged, or returned). LIVE HSP flows keep using the HSP-registered signer.
+    const passSignerKey: Hex | undefined =
+      this.hsp.mode === 'SANDBOX'
+        ? deriveDisposablePassPrivateKey(this.vaultSecret(), this.state.passSalts?.[mandateId] ?? mandateId)
+        : undefined;
+
     let exec;
     try {
       exec = await this.hsp.executeSettlement({
         mandateId: mandateId as Hex,
         quote,
+        passSignerKey,
         driftThresholdBps: m.driftThresholdBps,
         ownerDriftApproved,
         beforeSignCheck: ({ liveAmountMicros, liveAmountKrw, livePayTo }) => {
@@ -941,6 +1131,17 @@ export class MapaeEngine {
     }
 
     const decision: PaymentReceipt['decision'] = microFoldable ? 'auto_settled' : 'settled';
+    const isSandbox = exec.mode === 'SANDBOX';
+    const onchainAnchored = !isSandbox && Boolean(exec.hskAnchorTxHash);
+    const settledReason = isSandbox
+      ? microFoldable
+        ? SANDBOX_SETTLED_REASON_AUTO
+        : SANDBOX_SETTLED_REASON_HSP
+      : microFoldable
+        ? 'Auto-settled within delegated cap'
+        : onchainAnchored
+          ? 'Settled via HSP · HSK anchored'
+          : 'Settled via HSP';
     const receipt: PaymentReceipt = {
       receiptId: `rcpt_${Date.now().toString(36)}_${randomHex(3)}`,
       mandateId,
@@ -952,14 +1153,20 @@ export class MapaeEngine {
       amountKrw: finalKrw,
       amountUsdcMicros: finalMicros.toString(),
       decision,
-      reason: microFoldable
-        ? 'Auto-settled within delegated cap'
-        : 'Settled via HSP · HSK anchored',
+      reason: settledReason,
       mode: exec.mode,
       hspSteps: exec.steps,
       eip712Digest: exec.eip712Digest,
-      settlementTxHash: exec.settlementTxHash,
-      hskAnchorTxHash: exec.hskAnchorTxHash,
+      onchainAnchored,
+      ...(isSandbox
+        ? {
+            ...(exec.sandboxSettlementRef ? { sandboxSettlementRef: exec.sandboxSettlementRef } : {}),
+            ...(exec.sandboxAnchorRef ? { sandboxAnchorRef: exec.sandboxAnchorRef } : {}),
+          }
+        : {
+            ...(exec.settlementTxHash ? { settlementTxHash: exec.settlementTxHash } : {}),
+            ...(exec.hskAnchorTxHash ? { hskAnchorTxHash: exec.hskAnchorTxHash } : {}),
+          }),
       ...(normalizedIdempotencyKey ? { idempotencyKey: normalizedIdempotencyKey } : {}),
       createdAt: new Date().toISOString(),
       microFoldable,
@@ -975,26 +1182,23 @@ export class MapaeEngine {
 
     this.logEvent(
       'hsp_gateway',
-      `${quote.merchantName} 정산 완료 (${exec.mode})`,
+      `${quote.merchantName} 정산 완료 (${exec.mode}${isSandbox ? ' · 시뮬레이션' : ''})`,
       `₩${receipt.amountKrw.toLocaleString('ko-KR')} · 7단계 통과`,
       'ok',
-      exec.settlementTxHash,
+      receipt.settlementTxHash,
     );
     this.logEvent(
       'hsk_ccip',
-      'MapaeRegistry.consume 누적 기록',
+      isSandbox ? 'MapaeRegistry.consume 누적 기록 (샌드박스 · 온체인 미기록)' : 'MapaeRegistry.consume 누적 기록',
       `누적 ₩${m.spentKrw.toLocaleString('ko-KR')} / ₩${m.budgetKrw.toLocaleString('ko-KR')}`,
       'ok',
-      exec.hskAnchorTxHash,
+      receipt.hskAnchorTxHash,
     );
 
     return receipt;
   }
 
   closeMapae(auth: { proxyToken?: string; ownerSessionToken?: string }, mandateId?: string): MapaePublicView {
-    if (this.inFlightPayments > 0) {
-      throw new Error('OPERATION_IN_FLIGHT');
-    }
     let targetId = mandateId;
     if (auth.proxyToken) {
       const fromToken = this.state.tokenToMandate[auth.proxyToken];
@@ -1008,7 +1212,12 @@ export class MapaeEngine {
     if (!targetId) throw new Error('MAPAE_NOT_FOUND');
     const m = this.state.mapaes[targetId];
     if (!m) throw new Error('MAPAE_NOT_FOUND');
+    // Idempotent close: re-closing an already sealed pass returns the sealed view (no state change)
+    if (m.status === 'closed') return toPublicMapaeView(m);
     if (m.status !== 'active') throw new Error(`INVALID_STATE:${m.status}`);
+    if (this.inFlightPayments > 0) {
+      throw new Error('OPERATION_IN_FLIGHT');
+    }
 
     const settled = this.state.receipts.filter(
       (r) => r.mandateId === targetId && (r.decision === 'settled' || r.decision === 'auto_settled'),
@@ -1018,16 +1227,15 @@ export class MapaeEngine {
     );
     m.status = 'closed';
     m.merkleRoot = merkleRoot;
-    m.sweepStatus = 'swept_to_owner';
-    m.sweptAmountKrw = Math.max(0, m.budgetKrw - m.spentKrw);
+    m.authorityStatus = 'sealed_closed';
+    m.releasedAuthorityKrw = Math.max(0, m.budgetKrw - m.spentKrw);
     this.markDirty();
 
     this.logEvent(
       'hsk_ccip',
-      'MapaeRegistry.anchorReceipts & close',
-      `영수증 ${settled.length}건 Merkle Root ${merkleRoot.slice(0, 12)}… 앵커링`,
+      'Pass sealed · receipt Merkle root computed',
+      `영수증 ${settled.length}건 Merkle Root ${merkleRoot.slice(0, 12)}… (로컬 계산 · 온체인 앵커링은 지갑 서명 시에만)`,
       'ok',
-      merkleRoot,
     );
     return toPublicMapaeView(m);
   }
@@ -1043,7 +1251,10 @@ export class MapaeEngine {
     if (rootTarget.status === 'closed') throw new Error('ALREADY_CLOSED');
 
     const nowIso = new Date().toISOString();
-    const ccipMessageId = deterministicBytes32(`ccip-revoke:${mandateId}:${nowIso}`);
+    const isSandbox = this.hsp.mode === 'SANDBOX';
+    // Server never fabricates a Chainlink CCIP message ID without an actual on-chain CCIP dispatch tx.
+    const ccipMessageId = null;
+    const mirrorMarker = isSandbox ? `sandbox-simulated-revoke:${nowIso}` : `local-revoked-awaiting-ccip:${nowIso}`;
 
     const queue = [mandateId];
     const visited = new Set<string>();
@@ -1057,13 +1268,13 @@ export class MapaeEngine {
       const wasSealed = node.status === 'closed' || node.status === 'revoked';
       node.status = 'revoked';
       node.revokedAt = nowIso;
-      if (!wasSealed) {
-        node.sweepStatus = 'revoked_swept';
-        node.sweptAmountKrw = Math.max(0, node.budgetKrw - node.spentKrw);
+      node.authorityStatus = 'sealed_revoked';
+      if (!wasSealed || node.releasedAuthorityKrw === undefined) {
+        node.releasedAuthorityKrw = Math.max(0, node.budgetKrw - node.spentKrw);
       }
       node.ccipMessageId = ccipMessageId;
-      node.ccipStatus = this.hsp.mode === 'LIVE' ? 'dispatched' : 'propagated';
-      this.state.revokedOnMirror[currentId] = ccipMessageId;
+      node.ccipStatus = isSandbox ? 'simulated' : 'none';
+      this.state.revokedOnMirror[currentId] = mirrorMarker;
 
       for (const candidate of Object.values(this.state.mapaes)) {
         if (candidate.parentMandateId === currentId && !visited.has(candidate.mandateId)) {
@@ -1075,10 +1286,11 @@ export class MapaeEngine {
     this.markDirty();
     this.logEvent(
       'hsk_ccip',
-      'MapaeRegistry.revokeAndPropagate → Chainlink CCIP',
-      `HSK 회수 완료 (하위 ${visited.size - 1}건 연쇄 차단) → Sepolia MapaeMirror 전파 (${ccipMessageId.slice(0, 12)}…)`,
+      isSandbox ? 'Revoke kill-switch (샌드박스 · CCIP 시뮬레이션)' : 'Revoke kill-switch (로컬 즉시 차단 · CCIP 미전송)',
+      isSandbox
+        ? `로컬 회수 완료 (하위 ${visited.size - 1}건 연쇄 차단) · CCIP 메시지 미전송 (simulated)`
+        : `로컬 즉시 차단 완료 (하위 ${visited.size - 1}건 연쇄 차단) · 온체인 CCIP 전파는 지갑 서명 시 실행`,
       'warn',
-      ccipMessageId,
     );
     return toPublicMapaeView(rootTarget);
   }

@@ -1,7 +1,14 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
-import type { Hex } from 'viem';
-import { CHAINS, KRW_PER_USDC, type ApprovalRequestSummary, type DriftRequestSummary, type SettlementMode } from '@mapae/shared';
+import { decodeEventLog, encodePacked, keccak256, parseAbiItem, type Hex } from 'viem';
+import {
+  CHAINS,
+  KRW_PER_USDC,
+  krwToUsdcMicros,
+  type ApprovalRequestSummary,
+  type DriftRequestSummary,
+  type SettlementMode,
+} from '@mapae/shared';
 import {
   COORDINATOR_HEADER,
   CoordinatorError,
@@ -17,10 +24,14 @@ import {
 } from './coordinator.js';
 import { deterministicBytes32, randomHex, sha256Base64Url, timingSafeEqualStr } from './crypto.js';
 import {
+  assertAllowedCategory,
+  assertTtlHours,
   createEmptyState,
   MapaeEngine,
+  normalizeAllowedCategories,
   normalizeOptionalAddress,
   normalizeOptionalTxHash,
+  resolveCapInput,
   toPublicMapaeView,
   type MapaeEngineState,
 } from './engine.js';
@@ -28,12 +39,15 @@ import { handleGatewayRequest } from './gateway.js';
 import { HspAdapter } from './hsp-adapter.js';
 import {
   INTERNAL_BOOTSTRAP_OWNER_HEADER,
+  INTERNAL_MARK_SIWE_HEADER,
   INTERNAL_WS_HEADER,
   OWNER_COOKIE,
   OWNER_COOKIE_RE,
   parseBearer,
   parseCookie,
   resolveOrigin,
+  securityHeadersFor,
+  withSecurityHeaders,
 } from './http-util.js';
 import {
   ensurePayableQuote,
@@ -67,7 +81,6 @@ import {
   buildSkillMarkdown,
 } from './plugin-assets.js';
 import {
-  buildUsdToKrw,
   createEmptyWorkspaceStoreState,
   createSeededEngineAndWorkspace,
   WorkspaceStore,
@@ -126,6 +139,7 @@ const timingSafeStringEqual = timingSafeEqualStr;
 function toApprovalSummary(
   r: ApprovalRequestRecord,
   onchain: WorkspaceOnchainInfo,
+  hspMode: SettlementMode,
 ): ApprovalRequestSummary {
   return {
     requestId: r.requestId,
@@ -145,8 +159,146 @@ function toApprovalSummary(
     ownerWalletAddress: r.ownerWalletAddress ?? null,
     registryAddress: onchain.registryAddress,
     chainId: onchain.chainId,
+    requesterVerified: r.requesterVerified === true,
+    hspMode,
+    ...(r.hskIssueTxHash && typeof r.hskIssueTxVerified === 'boolean'
+      ? { hskIssueTxVerified: r.hskIssueTxVerified }
+      : {}),
   };
 }
+
+export interface IssueTxVerificationInput {
+  chainId: number;
+  txHash: string;
+  registryAddress: string;
+  /** Owner wallet that must have called `issue()` (event `owner`) */
+  expectedOwner?: string | null;
+  /** Disposable pass address that must be the on-chain `agentSigner` */
+  expectedAgentSigner: string;
+  /** On-chain `budgetCap` must be > 0 and <= this approved cap (6-decimal micro-USDC) */
+  maxBudgetUsdcMicros: string;
+  /** Exact merchant-scope Merkle root, when the owner restricted merchants */
+  expectedScopeHash?: string | null;
+}
+
+/** Verifies an owner-submitted `MapaeRegistry.issue()` tx hash. Must never throw. */
+export type IssueTxVerifier = (args: IssueTxVerificationInput) => Promise<boolean>;
+
+/** Must match `contracts/src/MapaeRegistry.sol` exactly (topic0 depends on the full signature). */
+export const MAPAE_ISSUED_EVENT = parseAbiItem(
+  'event MapaeIssued(bytes32 indexed mandateId, address indexed owner, address indexed agentSigner, uint8 horseGrade, uint256 budgetCap, bytes32 scopeHash, uint64 expiresAt)',
+);
+
+const ZERO_BYTES32 = `0x${'0'.repeat(64)}`;
+
+/**
+ * Merchant scope root matching `MapaeRegistry._verifyMerkleProof`: leaf = keccak256(abi.encodePacked(address)),
+ * parents = keccak256(sorted pair). Leaves are sorted for determinism; an odd node is promoted unchanged.
+ */
+export function computeMerchantScopeHash(payTo: string[]): Hex | null {
+  if (payTo.length === 0) return null;
+  let layer: Hex[] = [...new Set(payTo.map((a) => a.toLowerCase()))]
+    .map((a) => keccak256(encodePacked(['address'], [a as Hex])))
+    .sort();
+  while (layer.length > 1) {
+    const next: Hex[] = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      const left = layer[i];
+      const right = layer[i + 1];
+      if (!right) {
+        next.push(left);
+        continue;
+      }
+      const [a, b] = left <= right ? [left, right] : [right, left];
+      next.push(keccak256(encodePacked(['bytes32', 'bytes32'], [a, b])));
+    }
+    layer = next;
+  }
+  return layer[0];
+}
+
+interface RpcLog {
+  address?: string;
+  topics?: string[];
+  data?: string;
+}
+
+/** Pure check of a fetched receipt against the expected `MapaeIssued` terms (exported for tests). */
+export function receiptMatchesMapaeIssued(
+  receipt: { status?: string; to?: string | null; logs?: RpcLog[] } | null | undefined,
+  input: IssueTxVerificationInput,
+  nowMs = Date.now(),
+): boolean {
+  if (!receipt || receipt.status !== '0x1') return false;
+  const registry = input.registryAddress.toLowerCase();
+  if (typeof receipt.to !== 'string' || receipt.to.toLowerCase() !== registry) return false;
+  for (const log of receipt.logs ?? []) {
+    if (typeof log.address !== 'string' || log.address.toLowerCase() !== registry) continue;
+    if (!Array.isArray(log.topics) || log.topics.length === 0) continue;
+    let decoded;
+    try {
+      decoded = decodeEventLog({
+        abi: [MAPAE_ISSUED_EVENT],
+        data: (log.data ?? '0x') as Hex,
+        topics: log.topics as [Hex, ...Hex[]],
+        strict: true,
+      });
+    } catch {
+      continue; // not a MapaeIssued log (e.g. MapaeRevoked / Delegated)
+    }
+    if (decoded.eventName !== 'MapaeIssued') continue;
+    const args = decoded.args;
+    if (args.agentSigner.toLowerCase() !== input.expectedAgentSigner.toLowerCase()) continue;
+    if (input.expectedOwner && args.owner.toLowerCase() !== input.expectedOwner.toLowerCase()) continue;
+    if (!(args.budgetCap > 0n && args.budgetCap <= BigInt(input.maxBudgetUsdcMicros))) continue;
+    if (args.scopeHash.toLowerCase() === ZERO_BYTES32) continue;
+    if (input.expectedScopeHash && args.scopeHash.toLowerCase() !== input.expectedScopeHash.toLowerCase()) continue;
+    if (!(Number(args.expiresAt) * 1000 > nowMs)) continue;
+    return true;
+  }
+  return false;
+}
+
+const HSK_RPC_BY_CHAIN: Record<number, string> = {
+  [CHAINS.hskMainnet.chainId]: CHAINS.hskMainnet.rpcUrl,
+  [CHAINS.hskTestnet.chainId]: CHAINS.hskTestnet.rpcUrl,
+};
+
+const RECEIPT_POLL_ATTEMPTS = 3;
+const RECEIPT_POLL_SPACING_MS = 1_200;
+
+/**
+ * Read-only RPC verification of an owner `MapaeRegistry.issue()` tx: polls `eth_getTransactionReceipt`
+ * (up to 3 attempts, 1.2s apart — HSK has ~1s blocks), then requires status 0x1, `to == registry`, and a
+ * decoded `MapaeIssued` log from the registry binding agentSigner / owner / cap / scope / expiry.
+ * 4s timeout per attempt; any error → false (never trusted as verified).
+ */
+export const verifyIssueTxViaRpc: IssueTxVerifier = async (input) => {
+  const rpcUrl = HSK_RPC_BY_CHAIN[input.chainId];
+  if (!rpcUrl) return false;
+  for (let attempt = 0; attempt < RECEIPT_POLL_ATTEMPTS; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, RECEIPT_POLL_SPACING_MS));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_000);
+    try {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [input.txHash] }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return false;
+      const json = (await res.json()) as { result?: { status?: string; to?: string | null; logs?: RpcLog[] } | null };
+      if (json.result === null || json.result === undefined) continue; // not mined yet → poll again
+      return receiptMatchesMapaeIssued(json.result, input);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return false;
+};
 
 function toDriftSummary(d: DriftRequestRecord): DriftRequestSummary {
   const usd = (krw: number) => Number((krw / KRW_PER_USDC).toFixed(2));
@@ -169,16 +321,35 @@ function toDriftSummary(d: DriftRequestRecord): DriftRequestSummary {
   };
 }
 
-function mapUiCategoriesToEngine(categories: string[]): string[] {
+/** Map console UI labels to engine categories. Unknown labels are rejected (strict allowlist). */
+function mapUiCategoriesToEngine(categories: string[]): string[] | undefined {
   const mapped = new Set<string>();
   for (const raw of categories) {
     const lower = raw.toLowerCase();
     if (lower === 'data api' || lower === 'review_api') mapped.add('review_api');
     else if (lower === 'cloud') mapped.add('cloud');
     else if (lower === 'commerce' || lower === 'shopping' || lower === 'subscriptions') mapped.add('shopping');
-    else mapped.add(lower);
+    else throw new Error('INVALID_CATEGORY');
   }
-  return mapped.size > 0 ? [...mapped] : ['review_api', 'shopping', 'cloud'];
+  return mapped.size > 0 ? [...mapped] : undefined;
+}
+
+const MAX_ALLOWED_MERCHANTS = 20;
+
+/** Validate an allowedMerchants list against known merchants (accepts merchant ids or display names). */
+function normalizeAllowedMerchants(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > MAX_ALLOWED_MERCHANTS) throw new Error('INVALID_ALLOWED_MERCHANTS');
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') throw new Error('INVALID_ALLOWED_MERCHANTS');
+    const byId = Object.prototype.hasOwnProperty.call(DEMO_MERCHANTS, entry) ? DEMO_MERCHANTS[entry] : undefined;
+    const byName = Object.values(DEMO_MERCHANTS).find((m) => m.name === entry);
+    const name = byId?.name ?? byName?.name;
+    if (!name) throw new Error('UNKNOWN_MERCHANT');
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
 }
 
 export interface CreateAppOptions {
@@ -195,6 +366,8 @@ export interface CreateAppOptions {
    * (Vitest single-app mode) an in-memory MapaeCoordinator with the exact same logic is used.
    */
   coordinator?: CoordinatorApi;
+  /** Owner-submitted issue tx verifier (defaults to a read-only HSK RPC check). Injectable for tests. */
+  issueTxVerifier?: IssueTxVerifier;
 }
 
 export function createAppWithEngine(
@@ -208,6 +381,7 @@ export function createAppWithEngine(
   const enforceOwnerCookie = options?.enforceOwnerCookie ?? false;
   const allowPriceMutationHook = options?.allowPriceMutationHook ?? true;
   const coordinator: CoordinatorApi = options?.coordinator ?? createMemoryCoordinator();
+  const issueTxVerifier: IssueTxVerifier = options?.issueTxVerifier ?? verifyIssueTxViaRpc;
   const chain = network === 'mainnet' ? CHAINS.hskMainnet : CHAINS.hskTestnet;
   const onchain: WorkspaceOnchainInfo = {
     network,
@@ -245,10 +419,11 @@ export function createAppWithEngine(
     }
   };
 
-  const mcpContext = (reqUrl: string): McpContext => ({
+  const mcpContext = (reqUrl: string, requesterVerified = false): McpContext => ({
     coordinator,
     origin: resolveOrigin(reqUrl),
     workspaceId,
+    requesterVerified,
   });
 
   /** Register sha256(proxyToken) -> this workspace so /mcp can route the token from ANY entry workspace. */
@@ -272,6 +447,20 @@ export function createAppWithEngine(
     return secret;
   };
 
+  // Baseline security headers on EVERY response (route-specific stricter values are preserved)
+  app.use('*', async (c, next) => {
+    await next();
+    const baseline = securityHeadersFor(c.req.url);
+    try {
+      for (const [k, v] of Object.entries(baseline)) {
+        if (!c.res.headers.has(k)) c.res.headers.set(k, v);
+      }
+    } catch {
+      // Immutable upstream headers: rebuild the response
+      c.res = withSecurityHeaders(c.res, c.req.url);
+    }
+  });
+
   app.use(
     '*',
     cors({
@@ -285,7 +474,6 @@ export function createAppWithEngine(
         'X-Mapae-Token',
         'X-Mapae-Workspace',
         'X-Mapae-Order-Id',
-        'X-Mapae-Approve-Csrf',
         'Authorization',
         'Mcp-Session-Id',
         'Mcp-Protocol-Version',
@@ -341,7 +529,7 @@ export function createAppWithEngine(
     const origin = resolveOrigin(c.req.url);
     return c.json({
       name: 'mapae-mcp',
-      version: '0.2.0',
+      version: '0.3.0',
       protocolVersion: '2025-03-26',
       transport: 'streamable-http',
       endpoint: `${origin}/mcp`,
@@ -351,8 +539,26 @@ export function createAppWithEngine(
     });
   });
 
+  // Read-only owner probe: NEVER mints a workspace and NEVER sets cookies (the gateway does not bootstrap GETs)
+  app.get('/api/v1/owner/check', (c) => {
+    const authenticated = workspaceId !== 'default' && hasOwnerCredential(c);
+    return c.json({
+      authenticated,
+      workspaceId: authenticated ? workspaceId : null,
+      mode: engine.mode,
+      // Lets /approve/:requestId know whether this workspace pre-existed a public request (or is wallet-bound)
+      createdAt: authenticated ? store.getCreatedAt() : null,
+      walletSiweBound: authenticated ? store.isWalletSiweBound() : false,
+    });
+  });
+
   // Owner PWA session bootstrap — requires owner HttpOnly cookie (never grantable via agent ?ws= selector alone!)
   app.post('/api/v1/owner/session', (c) => {
+    // LIVE: anonymous cookie-less bootstrap of a fresh owner workspace is forbidden (wallet SIWE required).
+    // The gateway only attaches cookies on <400, so no owner cookie is ever minted here.
+    if (engine.mode === 'LIVE' && c.req.header(INTERNAL_BOOTSTRAP_OWNER_HEADER)) {
+      return c.json({ error: 'LIVE_SIWE_REQUIRED' }, 401);
+    }
     requireOwnerCredential(c);
     return c.json({
       workspaceId,
@@ -363,6 +569,10 @@ export function createAppWithEngine(
   // Authoritative console workspace projection (owner-authenticated; proxyToken NEVER exposed)
   app.get('/api/v1/workspace', (c) => {
     requireOwnerCredential(c);
+    // Gateway-internal signal after a verified wallet SIWE signature (stripped from all client requests)
+    if (c.req.header(INTERNAL_MARK_SIWE_HEADER) === '1') {
+      store.markWalletSiweBound();
+    }
     return c.json({
       mode: engine.mode,
       network,
@@ -393,27 +603,30 @@ export function createAppWithEngine(
     const body = await c.req.json();
     // Validate wallet binding BEFORE mutating engine state so failed creation never leaves an orphan mandate
     const walletId = store.assertWalletExists(body.walletId ? String(body.walletId) : undefined);
-    const budgetKrw =
-      body.capUsd !== undefined
-        ? buildUsdToKrw(Number(body.capUsd))
-        : Number(body.budgetKrw ?? 150_000);
-    const assistantName = String(body.assistantName ?? 'Claude Duet');
+    const cap = resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw }) ?? { budgetKrw: 150_000 };
+    const assistantName = String(body.assistantName ?? 'Claude Duet').slice(0, 80);
     const uiCategories = Array.isArray(body.categories)
       ? body.categories.map(String)
       : undefined;
-    const allowedCategories = Array.isArray(body.allowedCategories)
-      ? body.allowedCategories.map(String)
-      : uiCategories
-        ? mapUiCategoriesToEngine(uiCategories)
-        : ['review_api', 'shopping', 'cloud'];
+    const allowedCategories =
+      body.allowedCategories !== undefined
+        ? normalizeAllowedCategories(body.allowedCategories)
+        : uiCategories
+          ? mapUiCategoriesToEngine(uiCategories)
+          : undefined;
+    const category = assertAllowedCategory(
+      body.category !== undefined ? body.category : allowedCategories?.[0] ?? 'shopping',
+    );
+    const allowedMerchants = normalizeAllowedMerchants(body.allowedMerchants);
 
     const record = engine.requestMapae({
       assistantName,
-      task: String(body.task ?? 'Mission payment'),
-      budgetKrw,
-      category: String(body.category ?? allowedCategories[0] ?? 'shopping'),
+      task: String(body.task ?? 'Mission payment').slice(0, 200),
+      budgetKrw: cap.budgetKrw,
+      ...(cap.budgetUsdcMicros ? { budgetUsdcMicros: cap.budgetUsdcMicros } : {}),
+      category,
       allowedCategories,
-      ttlHours: body.ttlHours !== undefined ? Number(body.ttlHours) : 24,
+      ttlHours: body.ttlHours !== undefined ? assertTtlHours(body.ttlHours) : 24,
       driftThresholdBps: body.driftThresholdBps !== undefined ? Number(body.driftThresholdBps) : 500,
     });
 
@@ -421,9 +634,7 @@ export function createAppWithEngine(
       assistantId: body.assistantId ? String(body.assistantId) : undefined,
       assistantName,
       walletId,
-      allowedMerchants: Array.isArray(body.allowedMerchants)
-        ? body.allowedMerchants.map(String)
-        : undefined,
+      allowedMerchants,
       categories: uiCategories,
     });
     store.recordConnectionCall(assistantName);
@@ -440,13 +651,8 @@ export function createAppWithEngine(
     const id = c.req.param('id');
     const ownerSession = c.req.header('X-Mapae-Owner-Session');
     const body = await c.req.json().catch(() => ({}));
-    const override =
-      body.capUsd !== undefined
-        ? buildUsdToKrw(Number(body.capUsd))
-        : body.budgetKrw !== undefined
-          ? Number(body.budgetKrw)
-          : undefined;
-    const record = engine.approveMapae(ownerSession, id, override);
+    const override = resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw });
+    const record = engine.approveMapae(ownerSession, id, override?.budgetKrw, override?.budgetUsdcMicros);
     await indexProxyToken(record);
     return c.json({ mapae: record, workspace: buildWorkspace(c.req.url) });
   });
@@ -487,11 +693,9 @@ export function createAppWithEngine(
   app.post('/api/v1/mapae/:id/delegate', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json();
-    const subAgentName = String(body.subAgentName ?? 'Manus Cue');
-    const budgetKrw =
-      body.capUsd !== undefined
-        ? buildUsdToKrw(Number(body.capUsd))
-        : Number(body.budgetKrw ?? 20_000);
+    const subAgentName = String(body.subAgentName ?? 'Manus Cue').slice(0, 80);
+    const budgetKrw = (resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw }) ?? { budgetKrw: 20_000 })
+      .budgetKrw;
     const child = engine.delegateMapae(
       {
         proxyToken: c.req.header('X-Mapae-Token') ?? (body.proxyToken ? String(body.proxyToken) : undefined),
@@ -685,7 +889,7 @@ export function createAppWithEngine(
     });
   };
 
-  const mcpPost = async (c: Context): Promise<Response> => {
+  const mcpPost = async (c: Context, requesterVerified = false): Promise<Response> => {
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();
@@ -695,7 +899,7 @@ export function createAppWithEngine(
         400,
       );
     }
-    const ctx = mcpContext(c.req.url);
+    const ctx = mcpContext(c.req.url, requesterVerified);
 
     const processSingle = async (item: JsonRpcRequest) => {
       const res = await handleMcpRpc(engine, item, ctx);
@@ -765,7 +969,8 @@ export function createAppWithEngine(
 
   app.delete('/mcp/oauth', async (c) => (await oauthGate(c)) ?? new Response(null, { status: 204 }));
   app.get('/mcp/oauth', async (c) => (await oauthGate(c)) ?? mcpDiscovery(c, '/mcp/oauth'));
-  app.post('/mcp/oauth', async (c) => (await oauthGate(c)) ?? mcpPost(c));
+  // Bearer-authenticated requester: approval requests created here are marked requesterVerified=true
+  app.post('/mcp/oauth', async (c) => (await oauthGate(c)) ?? mcpPost(c, true));
 
   // ---------------- CIBA out-of-band approval (public summary + owner decision) ----------------
 
@@ -828,35 +1033,40 @@ export function createAppWithEngine(
     const requestId = c.req.param('requestId');
     const r = REQUEST_ID_PARAM_RE.test(requestId) ? await coordinator.getApprovalRequest({ requestId }) : null;
     if (!r) return c.json({ error: 'APPROVAL_REQUEST_NOT_FOUND' }, 404);
-    // Mint or reuse HttpOnly SameSite=Strict browser approval CSRF token so interactive browsers can decide
-    // default-workspace requests while bare cookieless agent POSTs are rejected with 401.
-    const existingCsrf = parseCookie(c.req.header('Cookie'), 'mapae_approve_csrf', /^[a-f0-9]{32}$/);
-    const approvalCsrf = existingCsrf ?? randomHex(16);
-    const secure = new URL(c.req.url).protocol === 'https:' ? '; Secure' : '';
-    c.header(
-      'Set-Cookie',
-      `mapae_approve_csrf=${approvalCsrf}; Path=/api/v1/approve; Max-Age=1800; HttpOnly; SameSite=Strict${secure}`,
-    );
-    return c.json({ request: toApprovalSummary(r, onchain), approvalCsrf });
+    // Public, read-only safe summary: never mints cookies or approval capabilities.
+    return c.json({ request: toApprovalSummary(r, onchain, engine.mode) });
   });
 
   app.post('/api/v1/approve/:requestId/decision', async (c) => {
     const requestId = c.req.param('requestId');
     if (!REQUEST_ID_PARAM_RE.test(requestId)) return c.json({ error: 'APPROVAL_REQUEST_NOT_FOUND' }, 404);
+    // Only an EXISTING owner workspace holding its real owner credential may decide (never the default workspace,
+    // never a freshly bootstrapped one, never a client-mintable cookie).
+    if (workspaceId === 'default') return c.json({ error: 'OWNER_CREDENTIAL_REQUIRED' }, 401);
+    requireOwnerCredential(c);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const decision = body.decision;
     if (decision !== 'approve' && decision !== 'reject') throw new Error('INVALID_DECISION');
-    requireOwnerCredential(c);
 
     const pre = await coordinator.getApprovalRequest({ requestId });
     if (!pre) return c.json({ error: 'APPROVAL_REQUEST_NOT_FOUND' }, 404);
     if (pre.sourceWorkspaceId !== 'default' && pre.sourceWorkspaceId !== workspaceId) {
       return c.json({ error: 'APPROVAL_WORKSPACE_MISMATCH' }, 403);
     }
+    // Public /mcp requests (Sandbox demo convenience; unconditionally blocked in LIVE on line 1074):
+    // the deciding workspace MUST have existed strictly BEFORE the request. Even a freshly generated throwaway
+    // SIWE key created after the request cannot approve it (SIWE proves wallet key possession, not ownership
+    // of an earlier unbound request). Production security uses OAuth 2.1 (/mcp/oauth) or ?ws=<ownerWs>.
+    if (pre.sourceWorkspaceId === 'default') {
+      const preexisting = Date.parse(store.getCreatedAt()) < Date.parse(pre.createdAt);
+      if (!preexisting) {
+        return c.json({ error: 'OWNER_WORKSPACE_MUST_PREEXIST' }, 403);
+      }
+    }
 
     if (decision === 'reject') {
       const rejected = await coordinator.rejectApproval({ requestId });
-      return c.json({ ok: true, request: toApprovalSummary(rejected, onchain) });
+      return c.json({ ok: true, request: toApprovalSummary(rejected, onchain, engine.mode) });
     }
 
     // Validate every owner override BEFORE claiming the request — cap/TTL may tighten, never escalate above request!
@@ -866,26 +1076,75 @@ export function createAppWithEngine(
       return c.json({ error: 'LIVE_OWNER_WALLET_REQUIRED' }, 403);
     }
     const ttlOverride = body.ttlHours !== undefined ? Number(body.ttlHours) : undefined;
-    if (ttlOverride !== undefined && (!Number.isSafeInteger(ttlOverride) || ttlOverride < 1 || ttlOverride > 720)) {
-      throw new Error('INVALID_TTL');
-    }
-    if (ttlOverride !== undefined && ttlOverride > pre.ttlHours) {
+    if (ttlOverride !== undefined && ttlOverride > pre.ttlHours && Number.isSafeInteger(ttlOverride)) {
       return c.json({ error: 'INVALID_TTL_EXCEEDS_REQUEST' }, 400);
     }
-    const budgetOverride =
-      body.capUsd !== undefined
-        ? buildUsdToKrw(Number(body.capUsd))
-        : body.budgetKrw !== undefined
-          ? Number(body.budgetKrw)
-          : undefined;
-    if (budgetOverride !== undefined && (!Number.isSafeInteger(budgetOverride) || budgetOverride <= 0)) {
-      throw new Error('INVALID_BUDGET_KRW');
-    }
+    if (ttlOverride !== undefined) assertTtlHours(ttlOverride);
+    const budgetInput = resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw });
+    const budgetOverride = budgetInput?.budgetKrw;
     if (budgetOverride !== undefined && budgetOverride > pre.budgetKrw) {
       return c.json({ error: 'INVALID_BUDGET_EXCEEDS_REQUEST' }, 400);
     }
+    // Optional scope tightening: categories must stay within the requested scope; merchants must be known
+    const categoriesOverride = normalizeAllowedCategories(body.allowedCategories);
+    if (categoriesOverride && categoriesOverride.some((cat) => !pre.allowedCategories.includes(cat))) {
+      return c.json({ error: 'INVALID_CATEGORY_EXCEEDS_REQUEST' }, 400);
+    }
+    const merchantsOverride = normalizeAllowedMerchants(body.allowedMerchants);
+    const approvedMicros =
+      budgetInput?.budgetUsdcMicros ??
+      (budgetOverride !== undefined ? krwToUsdcMicros(budgetOverride) : pre.budgetUsdcMicros ?? krwToUsdcMicros(pre.budgetKrw));
+    const expectedScopeHash = merchantsOverride
+      ? computeMerchantScopeHash(
+          merchantsOverride
+            .map((name) => Object.values(DEMO_MERCHANTS).find((m) => m.name === name)?.payTo)
+            .filter((a): a is NonNullable<typeof a> => Boolean(a)),
+        )
+      : null;
 
-    const claimed = await coordinator.claimApproval({ requestId, approvedWorkspaceId: workspaceId });
+    // On-chain verification of the owner's MapaeRegistry.issue() tx: full MapaeIssued event binding
+    let hskIssueTxVerified: boolean | undefined;
+    if (hskIssueTxHash && onchain.registryAddress) {
+      try {
+        hskIssueTxVerified = await issueTxVerifier({
+          chainId: onchain.chainId,
+          txHash: hskIssueTxHash,
+          registryAddress: onchain.registryAddress,
+          expectedOwner: ownerWalletAddress,
+          expectedAgentSigner: pre.disposablePassAddress,
+          maxBudgetUsdcMicros: approvedMicros,
+          expectedScopeHash,
+        });
+      } catch {
+        hskIssueTxVerified = false;
+      }
+    } else if (hskIssueTxHash) {
+      hskIssueTxVerified = false;
+    }
+    if (engine.mode === 'LIVE' && hskIssueTxVerified !== true) {
+      return c.json({ error: 'LIVE_ANCHOR_TX_UNVERIFIED' }, 403);
+    }
+
+    // 1-time anchor tx replay lock: a verified (or LIVE) issue tx can back exactly ONE approval request
+    let anchorClaimed = false;
+    if (hskIssueTxHash && (hskIssueTxVerified === true || engine.mode === 'LIVE')) {
+      const anchor = await coordinator.claimAnchorTx({ txHash: hskIssueTxHash, requestId });
+      if (!anchor.ok) return c.json({ error: 'ANCHOR_TX_ALREADY_USED' }, 409);
+      anchorClaimed = true;
+    }
+    const releaseAnchor = async () => {
+      if (anchorClaimed && hskIssueTxHash) {
+        await coordinator.releaseAnchorTx({ txHash: hskIssueTxHash, requestId }).catch(() => undefined);
+      }
+    };
+
+    let claimed: ApprovalRequestRecord;
+    try {
+      claimed = await coordinator.claimApproval({ requestId, approvedWorkspaceId: workspaceId });
+    } catch (err) {
+      await releaseAnchor();
+      throw err;
+    }
     let record;
     try {
       const ownerToken = engine.getOwnerSessionToken();
@@ -893,30 +1152,52 @@ export function createAppWithEngine(
       if (
         claimed.sourceWorkspaceId === workspaceId &&
         local?.status === 'pending_approval' &&
-        local.requestId === requestId &&
-        ttlOverride === undefined
+        local.requestId === requestId
       ) {
-        record = engine.approveMapae(ownerToken, local.mandateId, budgetOverride);
-        engine.attachPassMetadata(local.mandateId, { requestId, hskIssueTxHash, ownerWalletAddress });
+        record = engine.approveMapae(
+          ownerToken,
+          local.mandateId,
+          budgetOverride,
+          budgetInput?.budgetUsdcMicros,
+          ttlOverride,
+          categoriesOverride,
+        );
+        engine.attachPassMetadata(local.mandateId, {
+          requestId,
+          hskIssueTxHash,
+          hskIssueTxVerified,
+          ownerWalletAddress,
+        });
       } else {
+        const exactRequestMicros = budgetInput === undefined ? claimed.budgetUsdcMicros : undefined;
         record = engine.issueApprovedMandate({
           assistantName: claimed.assistantName,
           task: claimed.task,
           category: claimed.category,
-          allowedCategories: claimed.allowedCategories,
+          allowedCategories: categoriesOverride ?? claimed.allowedCategories,
           budgetKrw: budgetOverride ?? claimed.budgetKrw,
+          ...(budgetInput?.budgetUsdcMicros
+            ? { budgetUsdcMicros: budgetInput.budgetUsdcMicros }
+            : exactRequestMicros
+              ? { budgetUsdcMicros: exactRequestMicros }
+              : {}),
           ttlHours: ttlOverride ?? claimed.ttlHours,
           disposablePassAddress: claimed.disposablePassAddress || null,
           passSalt: requestId,
           requestId,
           hskIssueTxHash,
+          hskIssueTxVerified,
           ownerWalletAddress,
         });
       }
-      store.recordMandateMeta(record.mandateId, { assistantName: record.assistantName });
+      store.recordMandateMeta(record.mandateId, {
+        assistantName: record.assistantName,
+        ...(merchantsOverride ? { allowedMerchants: merchantsOverride } : {}),
+      });
       store.recordConnectionCall(record.assistantName);
     } catch (err) {
       await coordinator.releaseApproval({ requestId });
+      await releaseAnchor();
       throw err;
     }
 
@@ -928,6 +1209,7 @@ export function createAppWithEngine(
         mandateId: record.mandateId,
         proxyToken: record.proxyToken!,
         hskIssueTxHash: record.hskIssueTxHash ?? null,
+        ...(typeof record.hskIssueTxVerified === 'boolean' ? { hskIssueTxVerified: record.hskIssueTxVerified } : {}),
         ownerWalletAddress: record.ownerWalletAddress ?? null,
         approvedBudgetKrw: record.budgetKrw,
         approvedCapUsd: Number((Number(record.budgetUsdcMicros) / 1_000_000).toFixed(2)),
@@ -936,13 +1218,14 @@ export function createAppWithEngine(
     } catch (err) {
       // Never leave a live, un-indexed pass behind if the global claim was lost
       engine.revokeAndPropagate(engine.getOwnerSessionToken(), record.mandateId);
+      await releaseAnchor();
       throw err;
     }
 
     // Browser receives the public pass view + workspace; ONLY the pollToken holder can fetch mpt_ via mapae_poll_approval
     return c.json({
       ok: true,
-      request: toApprovalSummary(finalized, onchain),
+      request: toApprovalSummary(finalized, onchain, engine.mode),
       mapae: toPublicMapaeView(record),
       workspace: hasOwnerCredential(c) ? buildWorkspace(c.req.url) : undefined,
     });
@@ -1384,6 +1667,7 @@ export interface WorkspaceRuntimeConfig {
   enforceOwnerCookie: boolean;
   allowPriceMutationHook: boolean;
   coordinator: CoordinatorApi;
+  issueTxVerifier?: IssueTxVerifier;
 }
 
 export interface WorkspaceRuntime {
@@ -1457,6 +1741,7 @@ export function createWorkspaceRuntime(
     enforceOwnerCookie: cfg.enforceOwnerCookie,
     allowPriceMutationHook: cfg.allowPriceMutationHook,
     coordinator: cfg.coordinator,
+    issueTxVerifier: cfg.issueTxVerifier,
   });
   return { engine, workspaceStore: wsStore, app };
 }
@@ -1618,9 +1903,12 @@ export default {
     }
 
     if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      return withSecurityHeaders(await env.ASSETS.fetch(request), request.url);
     }
 
-    return new Response('Mapae Worker running. Mount /api/v1/health or /mcp.', { status: 200 });
+    return withSecurityHeaders(
+      new Response('Mapae Worker running. Mount /api/v1/health or /mcp.', { status: 200 }),
+      request.url,
+    );
   },
 };

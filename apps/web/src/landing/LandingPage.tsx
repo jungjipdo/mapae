@@ -8,6 +8,7 @@ import {
 } from 'framer-motion';
 import {
   ArrowRight,
+  ArrowUpRight,
   ChevronRight,
   Lock,
   Moon,
@@ -102,8 +103,8 @@ export function LandingPage({
             : 'bg-transparent'
         }`}
       >
-        <div className="mx-auto flex h-[72px] max-w-[1320px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-8">
+        <div className="mx-auto flex h-[72px] max-w-[1320px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-8">
             <a href="#top" className="focus-visible:outline-none">
               <BrandMark size={32} />
             </a>
@@ -132,13 +133,13 @@ export function LandingPage({
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <LocaleToggle compact />
             <button
               type="button"
               onClick={onToggleTheme}
               aria-label={t.nav.toggleTheme}
-              className="grid size-10 place-items-center rounded-[10px] border border-line bg-card/90 text-ink-2 transition-colors hover:bg-soft hover:text-ink"
+              className="grid size-9 place-items-center rounded-[10px] border border-line bg-card/90 text-ink-2 transition-colors hover:bg-soft hover:text-ink sm:size-10"
             >
               {theme === 'dark' ? (
                 <Sun size={18} strokeWidth={1.5} />
@@ -149,7 +150,8 @@ export function LandingPage({
             <button
               type="button"
               onClick={() => onOpenApp('overview')}
-              className="inline-flex h-10 items-center whitespace-nowrap rounded-[10px] bg-ink px-4 text-[15px] font-medium text-card transition-opacity hover:opacity-90"
+              data-testid="landing-open-console"
+              className="inline-flex h-9 items-center whitespace-nowrap rounded-[10px] bg-ink px-3 text-[13.5px] font-medium text-card transition-opacity hover:opacity-90 sm:h-10 sm:px-4 sm:text-[15px]"
             >
               {t.nav.openApp}
             </button>
@@ -401,12 +403,12 @@ export function LandingPage({
             </div>
           </div>
 
-          {/* Quad 3: Live Spend Rhythm Telemetry */}
+          {/* Quad 3: Interactive Sandbox Spend Telemetry */}
           <div className="flex min-w-0 flex-col justify-between border-b border-line bg-page/45 p-6 sm:p-8 lg:border-b-0 lg:border-r">
             <div className="mb-4 flex items-center justify-between gap-3">
               <div>
                 <span className="text-[13px] font-medium text-muted">
-                  {isKo ? '실시간 지출 가시성' : 'Live spend telemetry'}
+                  {isKo ? '인터랙티브 샌드박스 텔레메트리' : 'Interactive sandbox telemetry'}
                 </span>
                 <h3 className="mt-1 text-[22px] font-semibold text-ink">
                   {isKo ? '비서별 사용량과 한도를 한눈에' : 'Every dollar tracked per assistant'}
@@ -547,6 +549,24 @@ export function LandingPage({
               >
                 {t.nav[view]}
               </button>
+            ))}
+          </nav>
+          <nav aria-label={isKo ? '프로젝트 링크' : 'Project links'} className="flex flex-wrap items-center gap-x-5 gap-y-2 text-ink-2">
+            {[
+              { label: 'GitHub', href: 'https://github.com/jungjipdo/mapae' },
+              { label: 'JUDGES.md', href: 'https://github.com/jungjipdo/mapae/blob/main/JUDGES.md' },
+              { label: 'PROOF.md', href: 'https://github.com/jungjipdo/mapae/blob/main/PROOF.md' },
+            ].map((link) => (
+              <a
+                key={link.label}
+                href={link.href}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                {link.label}
+                <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
+              </a>
             ))}
           </nav>
           <div>© 2026 Mapae</div>

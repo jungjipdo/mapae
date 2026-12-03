@@ -1,0 +1,124 @@
+{
+  "verifiedAt": "2026-12-03T08:08:41.604Z",
+  "mcpUrl": "https://mcp-qa.hashkeymerchant.com/",
+  "merchantName": "MAPAE",
+  "payer": "0xAb2B8098407E96D923BC2f4C967Fcbaf34063098",
+  "payTo": "0xca3290e106cfdabd86b0a213a99e51685b58d139",
+  "amountUsd": "0.10",
+  "chainConfig": {
+    "network": "sepolia",
+    "chain_id": 11155111,
+    "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+    "symbol": "USDC",
+    "decimals": 6,
+    "payment_protocol": "eip3009"
+  },
+  "flowId": "8e8aebdb-4d66-4bf0-a72d-2afc7cf643f7",
+  "paymentRequestId": "PAY-MX79RXQ3-JIWZ",
+  "cartHash": "0215c3f8e0725d1eb879a915dffd89b9d352e200288a2d13b2f609a859a99186",
+  "tokenTotalRaw": "100041",
+  "eip712Digest": "0x20cc7cbd5c42b4296091f5e78684b335e8f3ef6247192ff36d32ca8aaa43453d",
+  "signature": "0x4863ec9a1fb7908abc1dfb00de9128abcc5ca21229f504302374e42eb791c82e6d5011010510c578f768af076b601b37c7507951f4047b8dce888e12f4c415351b",
+  "status": "payment-safe",
+  "txHash": "0x66650301a24079a0a06ec226840b2e9a0eae449b13a4d2ba8c16474bbde32afc",
+  "attributionVerified": false,
+  "steps": [
+    {
+      "step": "initialize",
+      "status": "ok",
+      "sessionId": "ZMR7SUNUJHWQLYOVZBDPF2U4M3"
+    },
+    {
+      "step": "get_chain_config",
+      "status": "ok",
+      "token": {
+        "network": "sepolia",
+        "chain_id": 11155111,
+        "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+        "symbol": "USDC",
+        "decimals": 6,
+        "payment_protocol": "eip3009"
+      }
+    },
+    {
+      "step": "create_order",
+      "status": "ok",
+      "flowId": "8e8aebdb-4d66-4bf0-a72d-2afc7cf643f7",
+      "paymentRequestId": "PAY-MX79RXQ3-JIWZ"
+    },
+    {
+      "step": "get_order",
+      "status": "ok"
+    },
+    {
+      "step": "prepare_payment",
+      "status": "ok",
+      "cartHash": "0215c3f8e0725d1eb879a915dffd89b9d352e200288a2d13b2f609a859a99186",
+      "tokenTotalRaw": "100041"
+    },
+    {
+      "step": "eip712_sign",
+      "status": "ok",
+      "digest": "0x20cc7cbd5c42b4296091f5e78684b335e8f3ef6247192ff36d32ca8aaa43453d"
+    },
+    {
+      "step": "finalize_payment",
+      "status": "ok"
+    },
+    {
+      "step": "submit_payment",
+      "status": "ok"
+    },
+    {
+      "step": "query_payment",
+      "status": "ok",
+      "finalStatus": "payment-safe",
+      "txHash": "0x66650301a24079a0a06ec226840b2e9a0eae449b13a4d2ba8c16474bbde32afc",
+      "attributionVerified": false
+    }
+  ],
+  "queryResponse": {
+    "attribution_verified": false,
+    "expected_merchant_name": "MAPAE",
+    "flow_id": "8e8aebdb-4d66-4bf0-a72d-2afc7cf643f7",
+    "merchant_name": "",
+    "payment": {
+      "amount": "0.100041",
+      "base_fee": "0.01",
+      "broadcast_at": "2026-12-03T16:05:13.06654+08:00",
+      "chain": "eip155:11155111",
+      "content_id": "cart_mx79rxq3_lsfri8",
+      "created_at": "2026-12-03T16:05:12.613212+08:00",
+      "deadline_time": "2026-12-03T17:05:11+08:00",
+      "extra_protocol": "eip3009",
+      "flow_id": "8e8aebdb-4d66-4bf0-a72d-2afc7cf643f7",
+      "gas_fee": "0",
+      "gas_fee_advanced": false,
+      "gas_fee_amount": "0.00000000000468",
+      "gas_limit": 183540,
+      "included_at": "2026-12-03T16:05:25.935433+08:00",
+      "network": "sepolia",
+      "network_fee": "0",
+      "order_amount": "0.10004",
+      "pay_amount": "0.100041",
+      "payer_address": "0xAb2B8098407E96D923BC2f4C967Fcbaf34063098",
+      "payment_request_id": "PAY-MX79RXQ3-JIWZ",
+      "product_amount": "0.10004",
+      "request_id": "a3acb52f-d645-410b-a12e-2a36534edb3d",
+      "status": "payment-safe",
+      "status_reason": "Block safe confirmed",
+      "to_pay_address": "0xca3290e106cfdabd86b0a213a99e51685b58d139",
+      "token": "USDC",
+      "token_address": "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238",
+      "tx_signature": "0x66650301a24079a0a06ec226840b2e9a0eae449b13a4d2ba8c16474bbde32afc",
+      "updated_at": "2026-12-03T16:08:40.509725+08:00",
+      "usd_additional_amount": "0",
+      "usd_amount": "0.1",
+      "usd_amount_rate": "0.9996",
+      "usd_pay_amount": "0.1",
+      "usd_product_amount": "0.1"
+    },
+    "payment_request_id": "PAY-MX79RXQ3-JIWZ",
+    "status": "payment-safe"
+  }
+}

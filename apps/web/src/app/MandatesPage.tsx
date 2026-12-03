@@ -94,6 +94,15 @@ function PassAuthorityDetails({ mandate }: { mandate: MandateItem }) {
                 <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
               </a>
               <span className="mt-0.5 block text-[12.5px] text-muted">{t.v2.common.ownerAnchorHint}</span>
+              {typeof mandate.hskIssueTxVerified === 'boolean' && (
+                <span className="mt-1.5 block" data-hsk-issue-verified={String(mandate.hskIssueTxVerified)}>
+                  <StatusChip
+                    label={mandate.hskIssueTxVerified ? t.v2.honest.verifiedOn177 : t.v2.honest.txUnverified}
+                    tone={mandate.hskIssueTxVerified ? 'money' : 'warn'}
+                    icon={mandate.hskIssueTxVerified ? 'settled' : 'pending'}
+                  />
+                </span>
+              )}
             </dd>
           </div>
         )}
@@ -141,6 +150,7 @@ function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot:
           expiresAt={mandate.expiresAt}
           walletLabel={wallet?.label}
           status={mandate.status === 'active' ? 'active' : mandate.status === 'pending' ? 'pending' : 'revoked'}
+          ccipSimulated={snapshot.env === 'Sandbox' || mandate.ccipDestinations.some(({ status }) => status === 'simulated')}
         />
       </div>
       <div className="grid min-w-0 content-start gap-5 lg:col-span-7">
@@ -361,16 +371,19 @@ function MandateAllowance({ mandate }: { mandate: MandateItem }) {
 
 function Propagation({ mandate }: { mandate: MandateItem }) {
   const { t } = useI18n();
+  const verifiedOnchainAnchor =
+    mandate.hskIssueTxVerified === true ||
+    (Boolean(mandate.hskTxHash) && mandate.hskIssueTxVerified !== false);
   const hskLabel =
     mandate.status === 'revoked'
       ? t.mandates.hskRevoked
-      : mandate.hskTxHash
+      : verifiedOnchainAnchor
         ? t.mandates.hskAnchored
         : t.mandates.hskPending;
   const hskTone =
     mandate.status === 'revoked'
       ? 'danger'
-      : mandate.hskTxHash
+      : verifiedOnchainAnchor
         ? 'money'
         : 'neutral';
   const destinations = [
@@ -383,7 +396,15 @@ function Propagation({ mandate }: { mandate: MandateItem }) {
       {destinations.map(([chain, status]) => (
         <StatusChip
           key={chain}
-          label={`${chain} · ${status === 'mirrored' ? t.mandates.ccipMirrored : status === 'in_transit' ? t.mandates.ccipInTransit : t.mandates.ccipStandby}`}
+          label={`${chain} · ${
+            status === 'simulated'
+              ? t.v2.honest.ccipSimulated
+              : status === 'mirrored'
+                ? t.mandates.ccipMirrored
+                : status === 'in_transit'
+                  ? t.mandates.ccipInTransit
+                  : t.mandates.ccipStandby
+          }`}
           tone={status === 'mirrored' ? 'accent' : status === 'in_transit' ? 'warn' : 'neutral'}
         />
       ))}

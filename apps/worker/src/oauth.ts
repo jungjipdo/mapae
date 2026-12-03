@@ -45,20 +45,22 @@ export function buildAuthorizationServerMetadata(origin: string) {
 }
 
 /**
- * Normalize an RFC 8707 `resource` indicator. Accepts the protected `/mcp/oauth` resource, the legacy
- * `/mcp` endpoint, or the bare origin. Missing → canonical `/mcp/oauth`. Anything else → null (invalid_target).
+ * Normalize an RFC 8707 `resource` indicator. ONLY the protected `/mcp/oauth` resource is accepted
+ * (the No-Auth `/mcp` endpoint and the bare origin are rejected). Missing → canonical `/mcp/oauth`.
+ * Anything else → null (invalid_target).
  */
 export function normalizeResource(origin: string, raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined || raw === '') return oauthResourceUrl(origin);
   const trimmed = raw.replace(/\/+$/, '');
-  const allowed = [oauthResourceUrl(origin), `${origin}/mcp`, origin];
-  return allowed.includes(trimmed) ? trimmed : null;
+  return trimmed === oauthResourceUrl(origin) ? trimmed : null;
 }
 
-/** Is a stored token resource acceptable on the given endpoint? */
-export function resourceAllowedFor(origin: string, tokenResource: string, endpoint: '/mcp' | '/mcp/oauth'): boolean {
-  if (tokenResource === origin || tokenResource === oauthResourceUrl(origin)) return true;
-  return endpoint === '/mcp' && tokenResource === `${origin}/mcp`;
+/**
+ * Is a stored token resource acceptable on the given endpoint? Tokens are ONLY ever audience-bound to
+ * `${origin}/mcp/oauth` (legacy `/mcp` or bare-origin audiences are rejected everywhere).
+ */
+export function resourceAllowedFor(origin: string, tokenResource: string, _endpoint: '/mcp' | '/mcp/oauth'): boolean {
+  return tokenResource === oauthResourceUrl(origin);
 }
 
 /** OAuth 2.1 redirect URI policy: https anywhere, http only on loopback, no fragments, no credentials. */
@@ -167,7 +169,7 @@ export function renderConsentPage(opts: {
       <button class="secondary" type="submit" name="action" value="deny">Cancel</button>
     </div>
   </form>
-  <small>OAuth 2.1 · PKCE S256 · Tokens expire after 24 hours and refresh tokens rotate on every use.</small>
+  <small>OAuth 2.1 · PKCE S256 · Access tokens expire after 1 hour and refresh tokens rotate on every use.</small>
 </main>
 </body>
 </html>`;

@@ -63,10 +63,12 @@ function ActivityDrawer({
     [t.activity.quote, `${formatUsd(activity.quotedUsd)} ${activity.asset}`, false],
     [t.activity.policyDecision, localizeDynamicText(activity.reason, locale), true],
   ] as const;
-  const references = [
-    ['EIP-712 Digest', activity.eip712Digest],
-    ['Settlement Tx', activity.settlementTx],
-    ['HSK Anchor Tx', activity.hskAnchorTx],
+  const sandboxOffchain = activity.env === 'Sandbox';
+  const offchainLabel = t.v2.honest.sandboxOffchain;
+  const references: Array<[string, string | null, boolean]> = [
+    ['EIP-712 Digest', activity.eip712Digest, false],
+    ['Settlement Tx', activity.settlementTx ?? (sandboxOffchain ? offchainLabel : null), sandboxOffchain && !activity.settlementTx],
+    ['HSK Anchor Tx', activity.hskAnchorTx ?? (sandboxOffchain ? offchainLabel : null), sandboxOffchain && !activity.hskAnchorTx],
   ];
 
   useEffect(() => {
@@ -131,10 +133,16 @@ function ActivityDrawer({
           </section>
 
           <dl className="space-y-3 border-t border-line pt-4">
-            {references.map(([label, value]) => (
+            {references.map(([label, value, simulated]) => (
               <div key={label}>
                 <dt className="text-sm text-muted">{label}</dt>
-                <dd className="tnum mt-0.5 wrap-anywhere font-mono text-sm">{value ?? '—'}</dd>
+                {simulated ? (
+                  <dd className="mt-1" data-sandbox-offchain="true">
+                    <StatusChip label={value ?? offchainLabel} tone="neutral" />
+                  </dd>
+                ) : (
+                  <dd className="tnum mt-0.5 wrap-anywhere font-mono text-sm">{value ?? '—'}</dd>
+                )}
               </div>
             ))}
           </dl>

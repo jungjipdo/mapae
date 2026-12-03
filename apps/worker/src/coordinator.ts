@@ -20,12 +20,20 @@ export const COORDINATOR_HEADER = 'X-Mapae-Coordinator';
 export const APPROVAL_REQUEST_TTL_MS = 30 * 60 * 1000;
 export const DRIFT_REQUEST_TTL_MS = 15 * 60 * 1000;
 export const OAUTH_CODE_TTL_MS = 5 * 60 * 1000;
-export const OAUTH_ACCESS_TTL_S = 86_400;
+export const OAUTH_ACCESS_TTL_S = 3_600;
 export const OAUTH_REFRESH_TTL_MS = 30 * 24 * 3600 * 1000;
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const SIWE_NONCE_TTL_MS = 5 * 60 * 1000;
 export const QUOTE_INDEX_TTL_MS = 2 * 3600 * 1000;
 export const OAUTH_SCOPE = 'mapae:payments';
+/** Per-IP sliding-window write limit (generous enough for real clients; stops scripted bursts) */
+export const RATE_LIMIT_MAX_WRITES = 120;
+export const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+/** Opportunistic pruning of expired single-use / CIBA records runs at most once per interval */
+export const PRUNE_INTERVAL_MS = 60 * 1000;
+const PRUNE_BATCH = 200;
+const PRUNE_GRACE_MS = 24 * 3600 * 1000;
+const MAX_DRIFT_POLL_TOKENS = 8;
 
 export type CibaStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 
@@ -38,15 +46,20 @@ export interface ApprovalRequestRecord {
   task: string;
   budgetKrw: number;
   capUsd: number;
+  /** Exact requested cap in 6-decimal micro-USDC (e.g. "150000000" for $150) */
+  budgetUsdcMicros?: string;
   category: string;
   allowedCategories: string[];
   ttlHours: number;
   disposablePassAddress: string;
+  /** true ONLY when the requesting agent authenticated with an OAuth 2.1 Bearer token on `/mcp/oauth` */
+  requesterVerified?: boolean;
   status: CibaStatus;
   approvedWorkspaceId?: string;
   approvedMandateId?: string;
   proxyToken?: string;
   hskIssueTxHash?: string | null;
+  hskIssueTxVerified?: boolean;
   ownerWalletAddress?: string | null;
   approvedBudgetKrw?: number;
   approvedCapUsd?: number;
@@ -61,6 +74,8 @@ export interface ApprovalRequestRecord {
 export interface DriftRequestRecord {
   driftId: string;
   pollTokenHash: string;
+  /** Extra poll-token hashes issued to retries that were deduplicated onto this drift hold */
+  altPollTokenHashes?: string[];
   workspaceId: string;
   mandateId: string;
   orderId: string;
@@ -106,6 +121,9 @@ export interface OAuthCodeRecord {
   workspaceId: string;
   accountLabel: string;
   expiresAt: number;
+  /** Redeemed tombstone: a replayed code revokes the token family minted from it */
+  used?: boolean;
+  familyId?: string;
 }
 
 export interface OAuthAccessRecord {
@@ -172,6 +190,8 @@ export interface CoordinatorStorage {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
   delete(key: string): Promise<boolean>;
+  /** Optional prefix scan (bounded) used for opportunistic pruning */
+  list?<T>(prefix: string, limit: number): Promise<Map<string, T>>;
 }
 
 export class MemoryCoordinatorStorage implements CoordinatorStorage {
@@ -186,6 +206,14 @@ export class MemoryCoordinatorStorage implements CoordinatorStorage {
   async delete(key: string): Promise<boolean> {
     return this.map.delete(key);
   }
+  async list<T>(prefix: string, limit: number): Promise<Map<string, T>> {
+    const out = new Map<string, T>();
+    for (const [k, raw] of this.map) {
+      if (out.size >= limit) break;
+      if (k.startsWith(prefix)) out.set(k, JSON.parse(raw) as T);
+    }
+    return out;
+  }
 }
 
 export class DurableCoordinatorStorage implements CoordinatorStorage {
@@ -198,6 +226,9 @@ export class DurableCoordinatorStorage implements CoordinatorStorage {
   }
   delete(key: string): Promise<boolean> {
     return this.storage.delete(key);
+  }
+  list<T>(prefix: string, limit: number): Promise<Map<string, T>> {
+    return this.storage.list<T>({ prefix, limit });
   }
 }
 
@@ -213,6 +244,22 @@ const K = {
   pair: (code: string) => `coord:v2:pair:${code}`,
   wallet: (addr: string) => `coord:v2:wallet:${addr}`,
   nonce: (nonce: string) => `coord:v2:siwe_nonce:${nonce}`,
+  driftIdx: (workspaceId: string, mandateId: string, orderId: string) =>
+    `coord:v2:drift_idx:${workspaceId}:${mandateId}:${orderId}`,
+  rate: (bucket: string) => `coord:v2:rl:${bucket}`,
+  /** claimedAnchorTxs: txHash (lowercase) → requestId (1-time owner anchor tx replay lock) */
+  anchorTx: (txHash: string) => `coord:v2:anchor_tx:${txHash}`,
+};
+
+const TX_HASH_RE = /^0x[0-9a-f]{64}$/;
+
+const PREFIX = {
+  approval: 'coord:v2:approval:',
+  drift: 'coord:v2:drift:',
+  pair: 'coord:v2:pair:',
+  nonce: 'coord:v2:siwe_nonce:',
+  code: 'coord:v2:oauth_code:',
+  rate: 'coord:v2:rl:',
 };
 
 const REQUEST_ID_RE = /^req_[a-f0-9]{32}$/;
@@ -240,6 +287,8 @@ export interface CoordinatorApi {
     disposablePassAddress: string;
     requestId: string;
     pollToken: string;
+    requesterVerified?: boolean;
+    budgetUsdcMicros?: string;
   }): Promise<ApprovalRequestRecord>;
   getApprovalRequest(args: { requestId: string }): Promise<ApprovalRequestRecord | null>;
   claimApproval(args: { requestId: string; approvedWorkspaceId: string }): Promise<ApprovalRequestRecord>;
@@ -250,6 +299,7 @@ export interface CoordinatorApi {
     mandateId: string;
     proxyToken: string;
     hskIssueTxHash: string | null;
+    hskIssueTxVerified?: boolean;
     ownerWalletAddress: string | null;
     approvedBudgetKrw: number;
     approvedCapUsd: number;
@@ -314,6 +364,14 @@ export interface CoordinatorApi {
     proposedWorkspaceId: string;
     proposedOwnerCookieSecret: string;
   }): Promise<WalletAccountRecord & { created: boolean }>;
+
+  /** Atomically bind an owner anchor tx hash to exactly ONE approval request (replay lock). */
+  claimAnchorTx(args: { txHash: string; requestId: string }): Promise<{ ok: boolean; existingRequestId?: string }>;
+  /** Release an anchor tx claim held by `requestId` (rollback before finalize). */
+  releaseAnchorTx(args: { txHash: string; requestId: string }): Promise<void>;
+
+  /** Sliding-window rate limit: records one hit for `bucket` and reports whether it is within `limit`. */
+  hitRateLimit(args: { bucket: string; limit?: number; windowMs?: number }): Promise<{ allowed: boolean; retryAfterS: number }>;
 }
 
 /**
@@ -324,12 +382,106 @@ export interface CoordinatorApi {
 export class MapaeCoordinator implements CoordinatorApi {
   private lock: Promise<unknown> = Promise.resolve();
 
+  private lastPruneAt = 0;
+
   constructor(private readonly storage: CoordinatorStorage) {}
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.lock.then(fn, fn);
     this.lock = run.catch(() => undefined);
     return run;
+  }
+
+  /**
+   * Opportunistically delete expired single-use / CIBA artifacts (bounded batch, at most once per interval).
+   * Must be called from inside `exclusive`. Best-effort: never throws.
+   */
+  private async maybePrune(): Promise<void> {
+    const now = Date.now();
+    if (!this.storage.list || now - this.lastPruneAt < PRUNE_INTERVAL_MS) return;
+    this.lastPruneAt = now;
+    try {
+      const del: string[] = [];
+      const approvals = await this.storage.list<ApprovalRequestRecord>(PREFIX.approval, PRUNE_BATCH);
+      for (const [k, r] of approvals) {
+        const horizon =
+          r.status === 'approved' ? Date.parse(r.mandateExpiresAt ?? r.expiresAt) : Date.parse(r.expiresAt);
+        if (!r.finalizing && Number.isFinite(horizon) && horizon + PRUNE_GRACE_MS <= now) del.push(k);
+      }
+      const drifts = await this.storage.list<DriftRequestRecord>(PREFIX.drift, PRUNE_BATCH);
+      for (const [k, d] of drifts) {
+        if (Date.parse(d.expiresAt) + PRUNE_GRACE_MS <= now) {
+          del.push(k, K.driftIdx(d.workspaceId, d.mandateId, d.orderId));
+        }
+      }
+      const pairs = await this.storage.list<DevicePairingRecord>(PREFIX.pair, PRUNE_BATCH);
+      for (const [k, p] of pairs) {
+        if (Date.parse(p.expiresAt) + 3600 * 1000 <= now) del.push(k);
+      }
+      const nonces = await this.storage.list<{ expiresAt: string }>(PREFIX.nonce, PRUNE_BATCH);
+      for (const [k, n] of nonces) {
+        if (Date.parse(n.expiresAt) <= now) del.push(k);
+      }
+      const codes = await this.storage.list<OAuthCodeRecord>(PREFIX.code, PRUNE_BATCH);
+      for (const [k, c] of codes) {
+        // Keep redeemed tombstones for a while so late replays still revoke the minted family
+        if (c.expiresAt + (c.used ? PRUNE_GRACE_MS : 0) <= now) del.push(k);
+      }
+      const rates = await this.storage.list<{ hits: number[] }>(PREFIX.rate, PRUNE_BATCH);
+      for (const [k, r] of rates) {
+        const last = r.hits[r.hits.length - 1] ?? 0;
+        if (last + RATE_LIMIT_WINDOW_MS <= now) del.push(k);
+      }
+      await Promise.all(del.map((k) => this.storage.delete(k)));
+    } catch {
+      // pruning is best-effort
+    }
+  }
+
+  // ---------------- 1-time owner anchor tx replay lock ----------------
+
+  claimAnchorTx(args: { txHash: string; requestId: string }): Promise<{ ok: boolean; existingRequestId?: string }> {
+    return this.exclusive(async () => {
+      const txHash = typeof args.txHash === 'string' ? args.txHash.toLowerCase() : '';
+      if (!TX_HASH_RE.test(txHash)) throw new CoordinatorError('INVALID_HSK_TX_HASH');
+      if (!REQUEST_ID_RE.test(args.requestId)) throw new CoordinatorError('INVALID_REQUEST_ID');
+      const existing = await this.storage.get<string>(K.anchorTx(txHash));
+      if (existing && existing !== args.requestId) return { ok: false, existingRequestId: existing };
+      if (!existing) await this.storage.put(K.anchorTx(txHash), args.requestId);
+      return { ok: true };
+    });
+  }
+
+  releaseAnchorTx(args: { txHash: string; requestId: string }): Promise<void> {
+    return this.exclusive(async () => {
+      const txHash = typeof args.txHash === 'string' ? args.txHash.toLowerCase() : '';
+      if (!TX_HASH_RE.test(txHash)) return;
+      const existing = await this.storage.get<string>(K.anchorTx(txHash));
+      if (existing === args.requestId) await this.storage.delete(K.anchorTx(txHash));
+    });
+  }
+
+  // ---------------- Per-IP rate limiting ----------------
+
+  hitRateLimit(args: { bucket: string; limit?: number; windowMs?: number }): Promise<{ allowed: boolean; retryAfterS: number }> {
+    return this.exclusive(async () => {
+      const bucket = typeof args.bucket === 'string' ? args.bucket.slice(0, 160) : 'unknown';
+      const limit = Number.isSafeInteger(args.limit) && args.limit! > 0 ? args.limit! : RATE_LIMIT_MAX_WRITES;
+      const windowMs = Number.isSafeInteger(args.windowMs) && args.windowMs! > 0 ? args.windowMs! : RATE_LIMIT_WINDOW_MS;
+      const now = Date.now();
+      const key = K.rate(bucket);
+      const rec = (await this.storage.get<{ hits: number[] }>(key)) ?? { hits: [] };
+      const hits = rec.hits.filter((t) => t > now - windowMs);
+      if (hits.length >= limit) {
+        await this.storage.put(key, { hits });
+        const retryAfterS = Math.max(1, Math.ceil((hits[0] + windowMs - now) / 1000));
+        return { allowed: false, retryAfterS };
+      }
+      hits.push(now);
+      await this.storage.put(key, { hits });
+      await this.maybePrune();
+      return { allowed: true, retryAfterS: 0 };
+    });
   }
 
   // ---------------- CIBA approval requests ----------------
@@ -352,11 +504,16 @@ export class MapaeCoordinator implements CoordinatorApi {
         allowedCategories: [...args.allowedCategories],
         ttlHours: args.ttlHours,
         disposablePassAddress: args.disposablePassAddress,
+        requesterVerified: args.requesterVerified === true,
+        ...(typeof args.budgetUsdcMicros === 'string' && /^[1-9][0-9]{0,15}$/.test(args.budgetUsdcMicros)
+          ? { budgetUsdcMicros: args.budgetUsdcMicros }
+          : {}),
         status: 'pending',
         createdAt: new Date(now).toISOString(),
         expiresAt: new Date(now + APPROVAL_REQUEST_TTL_MS).toISOString(),
       };
       await this.storage.put(K.approval(record.requestId), record);
+      await this.maybePrune();
       return record;
     });
   }
@@ -413,6 +570,9 @@ export class MapaeCoordinator implements CoordinatorApi {
       rec.approvedMandateId = args.mandateId;
       rec.proxyToken = args.proxyToken;
       rec.hskIssueTxHash = args.hskIssueTxHash;
+      if (args.hskIssueTxHash && typeof args.hskIssueTxVerified === 'boolean') {
+        rec.hskIssueTxVerified = args.hskIssueTxVerified;
+      }
       rec.ownerWalletAddress = args.ownerWalletAddress;
       rec.approvedBudgetKrw = args.approvedBudgetKrw;
       rec.approvedCapUsd = args.approvedCapUsd;
@@ -466,6 +626,19 @@ export class MapaeCoordinator implements CoordinatorApi {
       if (!DRIFT_ID_RE.test(args.driftId)) throw new CoordinatorError('INVALID_DRIFT_ID');
       if (!args.pollToken.startsWith('mpp_')) throw new CoordinatorError('INVALID_POLL_TOKEN');
       const now = Date.now();
+      // Deduplicate: a retry that is held again on the same (workspace, mandate, order) joins the existing
+      // pending hold (its poll token is accepted too) instead of spawning parallel drift approvals.
+      const idxKey = K.driftIdx(args.workspaceId, args.mandateId, args.orderId);
+      const existingId = await this.storage.get<string>(idxKey);
+      if (existingId) {
+        const existing = await this.loadDrift(existingId);
+        if (existing && existing.status === 'pending') {
+          const alt = existing.altPollTokenHashes ?? [];
+          existing.altPollTokenHashes = [...alt, await sha256Hex(args.pollToken)].slice(-MAX_DRIFT_POLL_TOKENS);
+          await this.storage.put(K.drift(existing.driftId), existing);
+          return existing;
+        }
+      }
       const rec: DriftRequestRecord = {
         driftId: args.driftId,
         pollTokenHash: await sha256Hex(args.pollToken),
@@ -481,6 +654,8 @@ export class MapaeCoordinator implements CoordinatorApi {
         expiresAt: new Date(now + DRIFT_REQUEST_TTL_MS).toISOString(),
       };
       await this.storage.put(K.drift(rec.driftId), rec);
+      await this.storage.put(idxKey, rec.driftId);
+      await this.maybePrune();
       return rec;
     });
   }
@@ -524,7 +699,11 @@ export class MapaeCoordinator implements CoordinatorApi {
       }
       const rec = await this.loadDrift(args.driftId);
       const presented = await sha256Hex(args.pollToken);
-      if (!timingSafeEqualStr(presented, rec?.pollTokenHash ?? '0'.repeat(64)) || !rec) {
+      let match = timingSafeEqualStr(presented, rec?.pollTokenHash ?? '0'.repeat(64));
+      for (const alt of rec?.altPollTokenHashes ?? []) {
+        if (timingSafeEqualStr(presented, alt)) match = true;
+      }
+      if (!match || !rec) {
         throw new CoordinatorError('INVALID_POLL_TOKEN', 401);
       }
       return rec;
@@ -668,22 +847,33 @@ export class MapaeCoordinator implements CoordinatorApi {
       }
       const key = K.code(await sha256Hex(args.code));
       const rec = await this.storage.get<OAuthCodeRecord>(key);
-      // Single-use: the code is burned on the FIRST redemption attempt, success or failure
-      await this.storage.delete(key);
-      if (!rec || rec.expiresAt <= Date.now()) throw new CoordinatorError('invalid_grant');
+      if (!rec) throw new CoordinatorError('invalid_grant');
+      // OAuth 2.1 §4.1.2: a replayed code revokes every token previously minted from it
+      if (rec.used) {
+        if (rec.familyId) await this.revokeTokenFamily(rec.familyId);
+        throw new CoordinatorError('invalid_grant');
+      }
+      // Single-use: the code is burned (tombstoned) on the FIRST redemption attempt, success or failure
+      await this.storage.put<OAuthCodeRecord>(key, { ...rec, used: true });
+      if (rec.expiresAt <= Date.now()) throw new CoordinatorError('invalid_grant');
       if (!timingSafeEqualStr(rec.clientId, args.clientId)) throw new CoordinatorError('invalid_grant');
       if (rec.redirectUri !== args.redirectUri) throw new CoordinatorError('invalid_grant');
       if (args.resource !== null && args.resource !== rec.resource) throw new CoordinatorError('invalid_target');
       if (!timingSafeEqualStr(args.codeVerifierChallenge, rec.codeChallenge)) {
         throw new CoordinatorError('invalid_grant');
       }
-      const pair = await this.mintTokenPair({
-        workspaceId: rec.workspaceId,
-        clientId: rec.clientId,
-        accountLabel: rec.accountLabel,
-        scopes: rec.scopes,
-        resource: rec.resource,
-      });
+      const familyId = randomHex(12);
+      const pair = await this.mintTokenPair(
+        {
+          workspaceId: rec.workspaceId,
+          clientId: rec.clientId,
+          accountLabel: rec.accountLabel,
+          scopes: rec.scopes,
+          resource: rec.resource,
+        },
+        familyId,
+      );
+      await this.storage.put<OAuthCodeRecord>(key, { ...rec, used: true, familyId });
       return { ...pair, workspaceId: rec.workspaceId };
     });
   }
@@ -737,6 +927,7 @@ export class MapaeCoordinator implements CoordinatorApi {
     return this.exclusive(async () => {
       if (!WORKSPACE_ID_RE.test(args.workspaceId)) throw new CoordinatorError('INVALID_WORKSPACE_ID');
       const now = Date.now();
+      await this.maybePrune();
       const rec: DevicePairingRecord = {
         code: `pair_${randomHex(12)}`,
         workspaceId: args.workspaceId,
@@ -777,6 +968,7 @@ export class MapaeCoordinator implements CoordinatorApi {
 
   createSiweNonce(): Promise<{ nonce: string; expiresAt: string }> {
     return this.exclusive(async () => {
+      await this.maybePrune();
       const nonce = randomHex(16);
       const expiresAt = new Date(Date.now() + SIWE_NONCE_TTL_MS).toISOString();
       await this.storage.put(K.nonce(nonce), { expiresAt });
@@ -843,6 +1035,9 @@ const COORDINATOR_OPS = new Set<keyof CoordinatorApi>([
   'createSiweNonce',
   'consumeSiweNonce',
   'bindWallet',
+  'hitRateLimit',
+  'claimAnchorTx',
+  'releaseAnchorTx',
 ]);
 
 /** Server side of the coordinator RPC (invoked inside MapaeSignerDO when X-Mapae-Coordinator: 1). */

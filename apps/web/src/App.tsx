@@ -5,7 +5,27 @@ import { LandingPage } from './landing/LandingPage';
 import { AppShell } from './app/AppShell';
 import { ApprovePassPage, type ApproveRoute } from './app/ApprovePassPage';
 import { PairPage } from './app/PairPage';
-import { I18nProvider } from './i18n';
+import { Loader2 } from 'lucide-react';
+import { I18nProvider, useI18n } from './i18n';
+import { BrandMark } from './ui';
+
+const BOOTSTRAP_FALLBACK_MS = 2500;
+
+/** Minimal console boot state: avoids flashing seeded sample mandates before Worker state loads. */
+function ConsoleBootLoading() {
+  const { t } = useI18n();
+  return (
+    <div data-testid="console-hydrating" role="status" aria-live="polite" className="grid min-h-dvh place-items-center bg-page px-4 text-ink">
+      <div className="flex flex-col items-center gap-4">
+        <BrandMark size={36} />
+        <span className="inline-flex items-center gap-2 text-[14px] text-muted">
+          <Loader2 size={16} strokeWidth={1.75} className="motion-safe:animate-spin" aria-hidden="true" />
+          {t.v2.common.loading}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 type Surface = 'landing' | 'app' | 'approve' | 'pair';
 
@@ -51,6 +71,8 @@ export function App() {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(INITIAL_SNAPSHOT);
+  // /app/* waits for the first Worker bootstrap to settle (or a safe fallback) before rendering the console
+  const [hydrated, setHydrated] = useState(false);
   const mutatingRef = useRef(false);
   const epochRef = useRef(0);
   const revisionRef = useRef(0);
@@ -75,6 +97,9 @@ export function App() {
     if (!consoleSurface) return;
     let active = true;
     const capturedEpoch = epochRef.current;
+    const fallback = window.setTimeout(() => {
+      if (active) setHydrated(true);
+    }, BOOTSTRAP_FALLBACK_MS);
     mapaeClient
       .bootstrap()
       .then((live) => {
@@ -82,9 +107,14 @@ export function App() {
           applyRemoteSnapshot(live, capturedEpoch);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        window.clearTimeout(fallback);
+        if (active) setHydrated(true);
+      });
     return () => {
       active = false;
+      window.clearTimeout(fallback);
     };
   }, [consoleSurface, applyRemoteSnapshot]);
 
@@ -156,6 +186,8 @@ export function App() {
           onOpenApp={(view = 'overview') => navigate('app', view)}
           snapshot={snapshot}
         />
+      ) : !hydrated ? (
+        <ConsoleBootLoading />
       ) : (
         <AppShell
           view={route.view}

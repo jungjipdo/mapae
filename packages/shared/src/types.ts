@@ -48,7 +48,11 @@ export interface MapaeRecord {
   parentMandateId?: string | null;
   revokedAt?: string | null;
   ccipMessageId?: string | null;
-  ccipStatus?: 'none' | 'dispatched' | 'propagated';
+  /**
+   * `simulated` = SANDBOX revoke: no Chainlink CCIP message was sent (no fake message ID is ever minted).
+   * `dispatched` / `propagated` are reserved for a real CCIP send.
+   */
+  ccipStatus?: 'none' | 'dispatched' | 'propagated' | 'simulated';
   hskTxHash?: string | null;
   merkleRoot?: string | null;
   /**
@@ -63,13 +67,18 @@ export interface MapaeRecord {
   hskIssueTxHash?: string | null;
   /** Optional owner wallet address that anchored the pass (wallet disconnects right after signing) */
   ownerWalletAddress?: string | null;
-  /** Vault lifecycle: unused allowance is swept back to the owner on close / revoke */
-  sweepStatus?: MapaeSweepStatus;
-  /** Unused allowance (KRW) swept back to the owner at close / revoke time */
-  sweptAmountKrw?: number;
+  /**
+   * Non-custodial spending-authority lifecycle. Mapae never holds owner funds: closing / revoking a pass
+   * only seals the unused cap AUTHORITY (no value is moved anywhere).
+   */
+  authorityStatus?: MapaeAuthorityStatus;
+  /** Unused cap authority (KRW) released & sealed at close / revoke time (0 while pending / active). */
+  releasedAuthorityKrw?: number;
+  /** Whether the owner-submitted `hskIssueTxHash` was verified on-chain (receipt.status=0x1 to the registry). */
+  hskIssueTxVerified?: boolean;
 }
 
-export type MapaeSweepStatus = 'active' | 'swept_to_owner' | 'revoked_swept';
+export type MapaeAuthorityStatus = 'pending' | 'active' | 'sealed_closed' | 'sealed_revoked' | 'expired';
 
 /** Alias used by V2 docs/UI: a Mapae mandate == MapaeRecord */
 export type MapaeMandate = MapaeRecord;
@@ -95,6 +104,12 @@ export interface ApprovalRequestSummary {
   ownerWalletAddress: string | null;
   registryAddress: string | null;
   chainId: number;
+  /** true ONLY when the requesting agent authenticated via an OAuth 2.1 Bearer token on `/mcp/oauth` */
+  requesterVerified: boolean;
+  /** Settlement mode of the workspace serving this summary */
+  hspMode: SettlementMode;
+  /** Whether `hskIssueTxHash` was verified on-chain (absent when no tx hash was submitted) */
+  hskIssueTxVerified?: boolean;
 }
 
 /** Public (safe) projection of a global CIBA price-drift approval — never contains driftPollToken */
@@ -164,8 +179,16 @@ export interface PaymentReceipt {
     at: string;
   }>;
   eip712Digest?: string;
+  /** Real on-chain settlement tx hash (LIVE only). NEVER populated with simulated values. */
   settlementTxHash?: string;
+  /** Real HSK anchor tx hash (LIVE only). NEVER populated with simulated values. */
   hskAnchorTxHash?: string;
+  /** true only when the settlement was actually anchored on-chain */
+  onchainAnchored?: boolean;
+  /** SANDBOX-only deterministic simulation reference (not a transaction hash) */
+  sandboxSettlementRef?: string;
+  /** SANDBOX-only deterministic simulation reference (not a transaction hash) */
+  sandboxAnchorRef?: string;
   idempotencyKey?: string;
   idempotentReplay?: boolean;
   createdAt: string;

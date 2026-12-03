@@ -11,6 +11,7 @@ import {
   derivePassVaultSecret,
   prepareWorkspaceStates,
   SANDBOX_FALLBACK_KEY,
+  type IssueTxVerifier,
   type WorkspaceRuntime,
 } from './index.js';
 
@@ -19,6 +20,10 @@ export interface LocalClusterOptions {
   registryAddress?: string | null;
   allowPriceMutationHook?: boolean;
   origin?: string;
+  /** Settlement mode for every workspace runtime (default SANDBOX) */
+  mode?: 'SANDBOX' | 'LIVE';
+  /** Owner issue-tx verifier. Defaults to an offline stub returning false (tests never hit a real RPC). */
+  issueTxVerifier?: IssueTxVerifier;
 }
 
 export interface LocalMapaeCluster {
@@ -34,7 +39,7 @@ export function createLocalMapaeCluster(options?: LocalClusterOptions): LocalMap
   const origin = options?.origin ?? 'https://mapae.test';
   const cfg = {
     network: options?.network ?? 'testnet',
-    mode: 'SANDBOX' as const,
+    mode: options?.mode ?? ('SANDBOX' as const),
     hspMcpUrl: 'https://mcp-qa.hashkeymerchant.com/mcp',
     signerPrivateKey: SANDBOX_FALLBACK_KEY as Hex,
     passVaultSecret: derivePassVaultSecret({}),
@@ -43,12 +48,13 @@ export function createLocalMapaeCluster(options?: LocalClusterOptions): LocalMap
     enforceOwnerCookie: true,
     allowPriceMutationHook: options?.allowPriceMutationHook ?? true,
     coordinator,
+    issueTxVerifier: options?.issueTxVerifier ?? (async () => false),
   };
 
   const getOrCreate = (workspaceId: string, bootstrapOwnerSecret?: string): WorkspaceRuntime => {
     const existing = runtimes.get(workspaceId);
     if (existing) return existing;
-    const prepared = prepareWorkspaceStates('SANDBOX', undefined, undefined, bootstrapOwnerSecret);
+    const prepared = prepareWorkspaceStates(cfg.mode, undefined, undefined, bootstrapOwnerSecret);
     const runtime = createWorkspaceRuntime(cfg, workspaceId, prepared.engineState, prepared.workspaceState);
     runtimes.set(workspaceId, runtime);
     return runtime;

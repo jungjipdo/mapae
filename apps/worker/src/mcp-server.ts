@@ -1,13 +1,21 @@
 import { KRW_PER_USDC, type PaymentReceipt } from '@mapae/shared';
 import type { CoordinatorApi } from './coordinator.js';
 import { randomHex } from './crypto.js';
-import type { MapaeEngine } from './engine.js';
+import {
+  assertAllowedCategory,
+  assertTtlHours,
+  normalizeAllowedCategories,
+  resolveCapInput,
+  type MapaeEngine,
+} from './engine.js';
 
 /** Workspace-level context giving MCP tools access to the Global Coordinator (CIBA, token & quote indexes). */
 export interface McpContext {
   coordinator: CoordinatorApi;
   origin: string;
   workspaceId: string;
+  /** true ONLY when the caller authenticated with an OAuth 2.1 Bearer token on `/mcp/oauth` */
+  requesterVerified?: boolean;
 }
 
 export interface JsonRpcRequest {
@@ -22,7 +30,7 @@ export const MAPAE_MCP_TOOLS = [
     name: 'mapae_request',
     title: 'Request Scoped Payment Pass',
     description:
-      'Request a task-scoped Mapae 1-time spending authority pass (non-custodial cap + isolated signer proxy). Returns approvalUrl + pollToken: share approvalUrl with the user (any phone or desktop browser), then call mapae_poll_approval(requestId, pollToken) to receive the scoped mpt_ proxy token. Never ask the user for credit card numbers or wallet private keys.',
+      'Request a task-scoped Mapae 1-time spending authority pass (non-custodial cap + isolated signer proxy). Returns approvalUrl + pollToken: share approvalUrl with the user, then call mapae_poll_approval(requestId, pollToken) to receive the scoped mpt_ proxy token. Never ask the user for credit card numbers or wallet private keys. Security boundary: public No-Auth /mcp creates an unbound Sandbox demo request; for strict cryptographic owner-binding in production, authenticate via OAuth 2.1 on /mcp/oauth or workspace-bound /mcp?ws=<id>.',
     annotations: {
       title: 'Request Scoped Payment Pass',
       readOnlyHint: false,
@@ -35,11 +43,15 @@ export const MAPAE_MCP_TOOLS = [
       properties: {
         assistantName: { type: 'string', default: 'Claude Duet' },
         task: { type: 'string', description: 'Short mission description, e.g. Quiet humidifier procurement' },
-        capUsd: { type: 'number', description: 'Maximum cumulative spend cap in USD' },
+        capUsd: { type: 'number', minimum: 0.01, maximum: 10000, description: 'Maximum cumulative spend cap in USD (0.01 – 10,000)' },
         budgetKrw: { type: 'number', description: 'Optional cumulative spend cap in KRW (converted when capUsd is omitted)' },
-        category: { type: 'string', default: 'shopping' },
-        allowedCategories: { type: 'array', items: { type: 'string' } },
-        ttlHours: { type: 'number', default: 12 },
+        category: { type: 'string', enum: ['review_api', 'shopping', 'cloud'], default: 'shopping' },
+        allowedCategories: {
+          type: 'array',
+          items: { type: 'string', enum: ['review_api', 'shopping', 'cloud'] },
+          description: 'Defaults to [category] (shopping also allows review_api)',
+        },
+        ttlHours: { type: 'integer', minimum: 1, maximum: 168, default: 12 },
       },
       required: ['task'],
     },
@@ -126,7 +138,7 @@ export const MAPAE_MCP_TOOLS = [
     name: 'mapae_close',
     title: 'Close Pass & Anchor Merkle Root',
     description:
-      'Seal the 1-time spending authority pass when the mission finishes: remaining allowance is released & sealed so no further payments can execute, and the receipt Merkle root is anchored on HSK Chain.',
+      'Seal the 1-time spending authority pass when the mission finishes: unused cap authority is released & sealed so no further charges can execute, and the receipt Merkle root is computed locally (on-chain anchoring occurs only when live/wallet-anchored).',
     annotations: {
       title: 'Close Pass & Anchor Merkle Root',
       readOnlyHint: false,
@@ -215,6 +227,8 @@ export async function registerDriftHold(
   const driftBps = quotedKrw > 0 ? Math.round(((liveKrw - quotedKrw) / quotedKrw) * 10_000) : 0;
   const driftId = `drift_${randomHex(16)}`;
   const driftPollToken = `mpp_${randomHex(24)}`;
+  // The coordinator deduplicates on (workspace, mandate, order): a repeated hold returns the existing pending
+  // drift record (this poll token is accepted for it too), so always echo the record's driftId.
   const rec = await ctx.coordinator.createDriftRequest({
     workspaceId: ctx.workspaceId,
     mandateId: receipt.mandateId,
@@ -227,8 +241,8 @@ export async function registerDriftHold(
     pollToken: driftPollToken,
   });
   return {
-    driftRequestId: driftId,
-    driftApprovalUrl: driftApprovalUrlFor(ctx.origin, driftId),
+    driftRequestId: rec.driftId,
+    driftApprovalUrl: driftApprovalUrlFor(ctx.origin, rec.driftId),
     driftPollToken,
     driftExpiresAt: rec.expiresAt,
   };
@@ -326,7 +340,7 @@ export async function handleMcpRpc(
         id,
         result: {
           protocolVersion: '2025-03-26',
-          serverInfo: { name: 'mapae-mcp', version: '0.2.0' },
+          serverInfo: { name: 'mapae-mcp', version: '0.3.0' },
           capabilities: { tools: {} },
         },
       },
@@ -352,26 +366,24 @@ export async function handleMcpRpc(
       let data: unknown;
       switch (name) {
         case 'mapae_request': {
-          const task = requireNonEmptyString(args, 'task');
-          const budgetKrw =
-            args.capUsd !== undefined
-              ? Math.round(Number(args.capUsd) * KRW_PER_USDC)
-              : Number(args.budgetKrw ?? 150_000);
+          const task = requireNonEmptyString(args, 'task').slice(0, 200);
+          const cap = resolveCapInput({ capUsd: args.capUsd, budgetKrw: args.budgetKrw }) ?? { budgetKrw: 150_000 };
+          const budgetKrw = cap.budgetKrw;
           const assistantName =
             typeof args.assistantName === 'string' && args.assistantName.trim()
               ? args.assistantName.trim().slice(0, 80)
               : 'Claude Duet';
-          const category =
-            typeof args.category === 'string' && args.category.trim() ? args.category.trim() : 'shopping';
-          const allowedCategories = Array.isArray(args.allowedCategories)
-            ? args.allowedCategories.map(String)
-            : ['review_api', 'shopping', 'cloud'];
-          const ttlHours = args.ttlHours !== undefined ? Number(args.ttlHours) : 12;
+          const category = assertAllowedCategory(
+            typeof args.category === 'string' && args.category.trim() ? args.category.trim() : 'shopping',
+          );
+          const allowedCategories = normalizeAllowedCategories(args.allowedCategories);
+          const ttlHours = args.ttlHours !== undefined ? assertTtlHours(args.ttlHours) : 12;
           const requestId = ctx ? `req_${randomHex(16)}` : null;
           const mandate = engine.requestMapae({
             assistantName,
             task,
             budgetKrw,
+            ...(cap.budgetUsdcMicros ? { budgetUsdcMicros: cap.budgetUsdcMicros } : {}),
             category,
             allowedCategories,
             ttlHours,
@@ -382,7 +394,7 @@ export async function handleMcpRpc(
             break;
           }
           const pollToken = `mpp_${randomHex(24)}`;
-          const capUsd = Number((budgetKrw / KRW_PER_USDC).toFixed(2));
+          const capUsd = Number((Number(mandate.budgetUsdcMicros) / 1_000_000).toFixed(2)) || Number((budgetKrw / KRW_PER_USDC).toFixed(2));
           const approval = await ctx.coordinator.createApprovalRequest({
             requestId,
             pollToken,
@@ -392,16 +404,19 @@ export async function handleMcpRpc(
             task: mandate.task,
             budgetKrw: mandate.budgetKrw,
             capUsd,
+            budgetUsdcMicros: mandate.budgetUsdcMicros,
             category,
             allowedCategories: mandate.allowedCategories,
             ttlHours,
             disposablePassAddress: mandate.disposablePassAddress ?? '',
+            requesterVerified: ctx.requesterVerified === true,
           });
           data = {
             ...mandate,
             requestId,
             approvalUrl: approvalUrlFor(ctx.origin, requestId),
             pollToken,
+            requesterVerified: ctx.requesterVerified === true,
             disposablePassAddress: mandate.disposablePassAddress,
             approvalExpiresAt: approval.expiresAt,
             nextStep:

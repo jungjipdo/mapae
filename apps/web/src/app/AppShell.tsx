@@ -414,7 +414,7 @@ export function AppShell({
           </div>
         </header>
 
-        <SandboxProofStrip open={proofOpen} onOpenChange={setProofOpen} workspaceId={snapshot.workspaceId} />
+        <SandboxProofStrip open={proofOpen} onOpenChange={setProofOpen} workspaceId={snapshot.workspaceId} isSampleData={snapshot.isSampleData} />
 
         {view === 'overview' && <OverviewPage snapshot={snapshot} range={range} onActivity={openActivity} onNavigate={navigate} />}
         {view === 'activity' && (

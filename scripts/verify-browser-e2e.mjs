@@ -239,6 +239,29 @@ async function run() {
     await cdp.waitFor(`document.querySelector('#how-it-works').innerText.includes('Frozen') && document.querySelector('#how-it-works').innerText.includes('Restore active pass')`, 'StoryDeck freeze active');
     console.log(`[1/14] Landing + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 slides -> PASS`);
 
+    // 1b. 375px / 390px Landing: zero horizontal overflow and the header "Open Console" button fully on-screen
+    for (const width of [375, 390]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 2, mobile: true });
+      await cdp.send('Page.navigate', { url: `${BASE_URL}/` });
+      await cdp.waitFor(`document.querySelector('[data-testid="landing-open-console"]')`, `Landing ${width}px header`);
+      await sleep(500);
+      const landingMobile = await cdp.eval(`(() => {
+        const btn = document.querySelector('[data-testid="landing-open-console"]');
+        const r = btn.getBoundingClientRect();
+        return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, btnRight: r.right, btnWidth: r.width };
+      })()`);
+      assert.ok(landingMobile.scrollWidth <= landingMobile.innerWidth, `Landing ${width}px horizontal overflow: scrollWidth ${landingMobile.scrollWidth} > ${landingMobile.innerWidth}`);
+      assert.ok(landingMobile.btnWidth > 0 && landingMobile.btnRight <= width, `Landing ${width}px Open Console clipped: right edge ${landingMobile.btnRight} > ${width}`);
+      if (width === 390) {
+        assert.ok(landingMobile.btnRight <= 390, `Open Console right edge ${landingMobile.btnRight} > 390`);
+      }
+    }
+    const landingMobileShot = await cdp.shot('landing-mobile-390');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/` });
+    await cdp.waitFor(`document.querySelector('[data-testid="landing-open-console"]')`, 'Landing 1440 reload');
+    console.log(`[1b] Landing 375/390px zero overflow + Open Console right edge <= 390 (${landingMobileShot}) -> PASS`);
+
     // 2. Open Console & verify document.title is per-view ('Overview — Mapae'), never clobbered by I18nProvider!
     await cdp.eval(`Array.from(document.querySelectorAll('header button')).find(b => b.innerText.includes('Open Console')).click()`);
     await cdp.waitFor(`location.pathname === '/app' && document.body.innerText.includes('Settled spend')`, 'Console Overview load');
@@ -246,6 +269,21 @@ async function run() {
     assert.ok(overviewTitle.startsWith('Overview'), `Expected per-view title starting with Overview, got: ${overviewTitle}`);
     await sleep(500);
     console.log(`[2/14] Console Overview + Per-View Title ("${overviewTitle}") + Isolated Session Bootstrap -> PASS`);
+
+    // 2b. 390px Console: KPI #1 value (e.g. $1,219.77) never truncated
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(500);
+    await cdp.waitFor(`document.querySelector('[data-testid="kpi-value"]')`, 'Console KPI value at 390px');
+    const kpiAudit = await cdp.eval(`(() => {
+      const el = document.querySelector('[data-testid="kpi-value"]');
+      return { text: el.innerText, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, docOverflow: document.documentElement.scrollWidth > window.innerWidth };
+    })()`);
+    assert.ok(kpiAudit.scrollWidth <= kpiAudit.clientWidth, `KPI #1 "${kpiAudit.text}" truncated at 390px: scrollWidth ${kpiAudit.scrollWidth} > clientWidth ${kpiAudit.clientWidth}`);
+    assert.equal(kpiAudit.docOverflow, false, 'Console overview overflows horizontally at 390px');
+    const kpiShot = await cdp.shot('console-kpi-mobile-390');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+    await sleep(300);
+    console.log(`[2b] Console 390px KPI #1 "${kpiAudit.text}" not truncated (${kpiShot}) -> PASS`);
 
     // 3. Assistants & MCP: Configure drawer (all 4 tabs + isolated ?ws= URL) -> Run request -> Approve -> One-Time Token Handoff + Live Payment + 5s Poll Stability + Reload Persistence!
     await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Assistants')).click()`);
@@ -367,14 +405,14 @@ async function run() {
     })()`);
     await cdp.waitFor(`(() => {
       const row = Array.from(document.querySelectorAll('section[aria-labelledby="connected-wallets"] li')).find(li => li.innerText.includes('Base Settlement Pool'));
-      return row && row.innerText.includes('Top up');
+      return row && (row.innerText.includes('Adjust Sandbox Limit') || row.innerText.includes('Top up'));
     })()`, 'Base wallet connected');
 
     await cdp.eval(`(() => {
       const row = Array.from(document.querySelectorAll('section[aria-labelledby="connected-wallets"] li')).find(li => li.innerText.includes('Base Settlement Pool'));
-      Array.from(row.querySelectorAll('button')).find(b => b.innerText.includes('Top up')).click();
+      Array.from(row.querySelectorAll('button')).find(b => b.innerText.includes('Adjust Sandbox Limit') || b.innerText.includes('Top up')).click();
     })()`);
-    await cdp.waitFor(`document.querySelector('dialog[open] input[type="number"]')`, 'Top up dialog');
+    await cdp.waitFor(`document.querySelector('dialog[open] input[type="number"]')`, 'Adjust sandbox limit dialog');
     await cdp.eval(`(() => {
       const inp = document.querySelector('dialog[open] input[type="number"]');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -466,7 +504,8 @@ async function run() {
     })()`);
     await cdp.waitFor(`(() => {
       const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
-      return childRow && childRow.innerText.includes('Revoked') && childRow.innerText.includes('Sepolia · Mirrored');
+      return childRow && childRow.innerText.includes('Revoked')
+        && (childRow.innerText.includes('Sepolia · Simulated (Sandbox)') || childRow.innerText.includes('Sepolia · Mirrored'));
     })()`, 'CCIP Revoke cascaded to mp_94a2');
     console.log('[8/14] Mandates mp_94a1 2-Step CCIP Revoke -> Cascaded to Manus Cue (mp_94a2) -> PASS');
 
@@ -492,7 +531,20 @@ async function run() {
     await cdp.waitFor(`document.body.innerText.includes('Held · Drift')`, 'Workspace reset restored held drift');
     console.log('[9/14] Cmd+K Keyboard Enter (Live Mission) + 2-Step Reset Confirmation -> PASS');
 
-    // 10. (a) Live Verified Proof Inspector modal (DC-0 correlated proof) opens & closes cleanly
+    // 10. (a) Sandbox honesty sweep: no fake on-chain claims anywhere in the Sandbox Console
+    for (const view of ['/app', '/app/activity', '/app/mandates', '/app/wallets', '/app/connections']) {
+      await cdp.send('Page.navigate', { url: `${BASE_URL}${view}` });
+      await cdp.waitFor(`location.pathname === '${view}' && document.querySelector('[data-testid="sandbox-proof-strip"]')`, `Console ${view} for honesty sweep`);
+      await sleep(400);
+      const dishonest = await cdp.eval(`(() => {
+        const text = document.body.innerText;
+        return (text.match(/HSK anchored|swept_to_owner|revoked_swept/gi) || []);
+      })()`);
+      assert.equal(dishonest.length, 0, `Sandbox Console ${view} shows dishonest on-chain text: ${dishonest.join(', ')}`);
+    }
+    console.log('[10a] Sandbox Console honesty sweep (0 "HSK anchored" / "swept_to_owner" across 5 views) -> PASS');
+
+    // 10. (b) Live Verified Proof Inspector modal (DC-0 v2 correlated proof) opens & closes cleanly
     await cdp.send('Page.navigate', { url: `${BASE_URL}/app` });
     await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="sandbox-proof-strip"]')`, 'Sandbox strip in Console');
     await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="sandbox-proof-strip"] button')).find(b => b.innerText.includes('Inspect Live Verified Proof')).click()`);
@@ -500,16 +552,37 @@ async function run() {
       const d = document.querySelector('dialog[open][data-testid="live-proof-dialog"]');
       if (!d) return false;
       const txt = d.innerText;
-      return txt.includes('0x70ea28b9') && txt.includes('3315c4c9-2677') && txt.includes('OrderAlreadyConsumed')
-        && txt.includes('100,021') && txt.includes('node scripts/verify-proofs.mjs');
-    })()`, 'Live proof dialog content');
-    const proofLinks = await cdp.eval(`Array.from(document.querySelectorAll('dialog[open][data-testid="live-proof-dialog"] a')).map(a => a.href)`);
-    assert.ok(proofLinks.some((h) => h.startsWith('https://hsk.blockscout.com/tx/0x7603eb46')), 'Missing consume() Blockscout link');
-    assert.ok(proofLinks.some((h) => h.includes('merchant-qa.hashkeymerchant.com/api/v1/payment/flow/3315c4c9')), 'Missing HSP QA flow link');
+      return txt.includes('0x149fe66c') && txt.includes('8e8aebdb-4d66') && txt.includes('OrderAlreadyConsumed')
+        && txt.includes('ParentChainInactive') && txt.includes('100,041') && txt.includes('Z3I63VAI')
+        && txt.includes('node scripts/verify-proofs.mjs');
+    })()`, 'Live proof dialog DC-0 v2 content');
+    const proofAudit = await cdp.eval(`(() => {
+      const d = document.querySelector('dialog[open][data-testid="live-proof-dialog"]');
+      return {
+        mandateId: d.querySelector('[data-proof-mandate-id]')?.getAttribute('data-proof-mandate-id'),
+        flowId: d.querySelector('[data-proof-flow-id]')?.getAttribute('data-proof-flow-id'),
+        attribution: d.querySelector('[data-proof-attribution-verified]')?.getAttribute('data-proof-attribution-verified'),
+        owner: d.querySelector('[data-proof-owner]')?.getAttribute('data-proof-owner'),
+        agentSigner: d.querySelector('[data-proof-agent-signer]')?.getAttribute('data-proof-agent-signer'),
+        reverts: d.querySelectorAll('[data-proof-revert]').length,
+        architecture: Boolean(d.querySelector('[data-testid="proof-architecture-note"]')),
+        links: Array.from(d.querySelectorAll('a')).map(a => a.href),
+      };
+    })()`);
+    assert.equal(proofAudit.mandateId, '0x149fe66c4da3fc990d8d4e381c44e5c85230797275cfbb0d2c05d97fa8ce2a00', 'DC-0 v2 mandateId missing');
+    assert.equal(proofAudit.flowId, '8e8aebdb-4d66-4bf0-a72d-2afc7cf643f7', 'DC-0 v2 flowId missing');
+    assert.equal(proofAudit.attribution, 'false', 'Flow 8e8aebdb must never be shown as attribution_verified: true');
+    assert.notEqual(proofAudit.owner?.toLowerCase(), proofAudit.agentSigner?.toLowerCase(), 'Owner and agentSigner must be distinct');
+    assert.equal(proofAudit.reverts, 6, `Expected 6 live revert proofs, got ${proofAudit.reverts}`);
+    assert.equal(proofAudit.architecture, true, 'Missing cross-chain architecture note');
+    assert.ok(proofAudit.links.some((h) => h.startsWith('https://hsk.blockscout.com/tx/0x2f73711969645024')), 'Missing consume() Blockscout link');
+    assert.ok(proofAudit.links.some((h) => h.includes('/tx/0x66650301a24079a0')), 'Missing Sepolia settlement tx link');
+    assert.ok(proofAudit.links.some((h) => h.includes('/tx/0x8a8b56933b7060c0')), 'Missing Sepolia MapaeMirror wiring tx link');
+    assert.ok(proofAudit.links.some((h) => h.includes('merchant-qa.hashkeymerchant.com/api/v1/payment/flow/8e8aebdb')), 'Missing HSP QA flow link');
     const proofShot = await cdp.shot('live-proof-inspector');
     await cdp.eval(`document.querySelector('dialog[open][data-testid="live-proof-dialog"] button[aria-label="Close"]').click()`);
     await cdp.waitFor(`!document.querySelector('dialog[open]')`, 'Live proof dialog closed');
-    console.log(`[10/14] Live Verified Proof Inspector (mandateId 0x70ea28b9, flowId 3315c4c9-2677, OrderAlreadyConsumed -> ${proofShot}) -> PASS`);
+    console.log(`[10/14] Live Verified Proof Inspector DC-0 v2 (mandateId 0x149fe66c, flowId 8e8aebdb, 6 reverts, attribution honest -> ${proofShot}) -> PASS`);
 
     // 11. (b) Cross-browser CIBA: agent mapae_request -> owner 1-tap approve in Chrome -> agent poll/quote/pay/idempotent retry/close
     const cibaReq = await mcp('mapae_request', { assistantName: 'Claude Duet', task: 'Browser E2E CIBA scoped pass', capUsd: 150 });
@@ -520,60 +593,103 @@ async function run() {
     assert.equal(pendingPoll.status, 'pending');
 
     const approvePath = new URL(cibaReq.approvalUrl).pathname;
-    await cdp.send('Page.navigate', { url: `${BASE_URL}${approvePath}` });
-    await cdp.waitFor(`document.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]') && document.querySelector('[data-testid="approve-issue"]')`, 'Approve page desktop pass address');
-    const approveDesktopShot = await cdp.shot('approve-pass-desktop-1440');
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await sleep(400);
-    const approveMobile = await cdp.eval(`(() => {
-      const el = document.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]');
-      const r = el.getBoundingClientRect();
-      return { overflow: document.documentElement.scrollWidth > 390, scrollWidth: document.documentElement.scrollWidth, visible: r.width > 0 && r.right <= 390 + 1 };
-    })()`);
-    assert.equal(approveMobile.overflow, false, `Approve page 390px overflow: ${approveMobile.scrollWidth}`);
-    assert.equal(approveMobile.visible, true, 'Pass address not visible within 390px viewport');
-    const approveMobileShot = await cdp.shot('approve-pass-mobile-390');
-    await cdp.eval(`document.querySelector('[data-testid="approve-issue"]').click()`);
-    await cdp.waitFor(`document.querySelector('[data-testid="approve-active"]') && document.querySelector('[data-testid="approve-active"]').innerText.includes('Pass active')`, 'Pass active confirmation');
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
-
-    const approvedPoll = await mcp('mapae_poll_approval', { requestId: cibaReq.requestId, pollToken: cibaReq.pollToken });
-    assert.equal(approvedPoll.status, 'approved');
-    assert.match(approvedPoll.proxyToken, /^mpt_/);
-    assert.equal(approvedPoll.disposablePassAddress, cibaReq.disposablePassAddress);
-    const cibaToken = approvedPoll.proxyToken;
-
-    const cibaQuote = await mcp('mapae_quote', { merchantId: 'homecraft', sku: 'hc-mist-400', proxyToken: cibaToken });
-    const idemKey = `idem_browser_e2e_${Date.now()}`;
-    const pay1 = await mcp('mapae_pay', { orderId: cibaQuote.orderId, proxyToken: cibaToken, idempotencyKey: idemKey });
-    assert.ok(['settled', 'auto_settled'].includes(pay1.decision), `Expected settled pay, got ${pay1.decision}: ${pay1.reason ?? ''}`);
-    const pay2 = await mcp('mapae_pay', { orderId: cibaQuote.orderId, proxyToken: cibaToken, idempotencyKey: idemKey });
-    assert.equal(pay2.idempotentReplay, true, 'Idempotent retry did not replay');
-    assert.equal(pay2.receiptId, pay1.receiptId, 'Idempotent retry returned a different receipt');
-    const cibaStatus = await mcp('mapae_status', { proxyToken: cibaToken });
-    const expectedSpent = pay1.amountKrw ?? cibaQuote.amountKrw;
-    assert.equal(cibaStatus.mapae.spentKrw, expectedSpent, `Double charge detected: spent ${cibaStatus.mapae.spentKrw} != ${expectedSpent}`);
-
-    const cibaClosed = await mcp('mapae_close', { proxyToken: cibaToken });
-    assert.equal(cibaClosed.status, 'closed');
-    const postCloseQuote = await mcp('mapae_quote', { merchantId: 'reviewpulse', sku: 'reviews-top20' });
-    let postCloseRejected = false;
+    const ctxD = await openIsolatedContext(port, 'D');
     try {
-      const postClosePay = await mcp('mapae_pay', { orderId: postCloseQuote.orderId, proxyToken: cibaToken });
-      postCloseRejected = String(postClosePay.decision).startsWith('blocked');
-    } catch {
-      postCloseRejected = true;
-    }
-    assert.equal(postCloseRejected, true, 'Post-close mapae_pay was not rejected');
+      const pageD = ctxD.page;
+      await pageD.send('Page.navigate', { url: `${BASE_URL}${approvePath}` });
+      await pageD.waitFor(`document.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]') && document.querySelector('[data-testid="approve-issue"]') && document.querySelector('[data-testid="owner-signin-card"]')`, 'Fresh browser sees unauthenticated approve page + owner sign-in card');
+      const unauthAudit = await pageD.eval(`(() => ({
+        issueDisabled: document.querySelector('[data-testid="approve-issue"]').disabled,
+        mode: document.querySelector('[data-testid="approve-mode-badge"]')?.getAttribute('data-hsp-mode'),
+        requesterVerified: document.querySelector('[data-testid="requester-provenance"]')?.getAttribute('data-requester-verified'),
+        hasSandboxBypassButton: Boolean(document.querySelector('[data-testid="init-sandbox-owner-session"]')),
+        merchantBoxes: document.querySelectorAll('[data-testid="merchant-scope"] input[type="checkbox"]').length,
+        scopeRoot: document.querySelector('[data-scope-root]')?.getAttribute('data-scope-root') || null,
+      }))()`);
+      assert.equal(unauthAudit.issueDisabled, true, 'Approve must be disabled until the owner is authenticated');
+      assert.equal(unauthAudit.mode, 'SANDBOX', `Expected Sandbox mode badge, got ${unauthAudit.mode}`);
+      assert.equal(unauthAudit.requesterVerified, 'false', 'No-auth MCP requester must be shown as unverified');
+      assert.equal(unauthAudit.hasSandboxBypassButton, false, 'Unauthenticated browser must NOT have an anonymous self-session bypass button');
+      assert.ok(unauthAudit.merchantBoxes >= 1, 'Missing merchant scope selector');
+      assert.match(unauthAudit.scopeRoot ?? '', /^0x[0-9a-f]{64}$/, 'Missing merchant scope Merkle root');
+      assert.notEqual(unauthAudit.scopeRoot, `0x${'0'.repeat(64)}`, 'Merchant scope root must never be unrestricted bytes32(0)');
+      // The mount must NOT have minted a session on its own
+      const stillUnauth = await pageD.eval(`fetch('/api/v1/owner/check', { credentials: 'same-origin' }).then(r => r.json()).then(j => j.authenticated)`);
+      assert.equal(stillUnauth, false, '/approve mount must never auto-create an owner session');
+      const approveDesktopShot = await pageD.shot('approve-pass-desktop-1440');
 
-    await cdp.send('Page.navigate', { url: `${BASE_URL}/app/wallets` });
-    await cdp.waitFor(`(() => {
-      const sec = document.querySelector('[data-testid="scoped-passes"]');
-      if (!sec) return false;
-      const row = Array.from(sec.querySelectorAll('li')).find(li => li.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]'));
-      return row && row.innerText.includes('Authority sealed');
-    })()`, 'Closed pass shows authority sealed in Wallets');
-    console.log(`[11/14] CIBA: mapae_request -> Chrome 1-tap approve (1440 ${approveDesktopShot} + 390 ${approveMobileShot}) -> poll mpt_ -> pay -> idempotent replay (0 double charge) -> close -> post-close pay rejected -> PASS`);
+      await pageD.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await sleep(400);
+      const approveMobile = await pageD.eval(`(() => {
+        const el = document.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]');
+        const r = el.getBoundingClientRect();
+        return { overflow: document.documentElement.scrollWidth > 390, scrollWidth: document.documentElement.scrollWidth, visible: r.width > 0 && r.right <= 390 + 1 };
+      })()`);
+      assert.equal(approveMobile.overflow, false, `Approve page 390px overflow: ${approveMobile.scrollWidth}`);
+      assert.equal(approveMobile.visible, true, 'Pass address not visible within 390px viewport');
+      const approveMobileShot = await pageD.shot('approve-pass-mobile-390');
+
+      // Pair Context D inline with pre-existing Owner Console (Context A) -> Approve unlocks in place!
+      const ownerPairCodeForCiba = await cdp.eval(`(async () => {
+        const r = await fetch('/api/v1/pair/create', { method: 'POST', credentials: 'same-origin' });
+        return (await r.json()).code;
+      })()`);
+      assert.match(ownerPairCodeForCiba, /^pair_/);
+      await pageD.eval(`(() => {
+        const inp = document.querySelector('#owner-pair-code');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, ${JSON.stringify(ownerPairCodeForCiba)});
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(120);
+      await pageD.eval(`document.querySelector('[data-testid="owner-pair-submit"]').click()`);
+      await pageD.waitFor(`!document.querySelector('[data-testid="owner-signin-card"]') && document.querySelector('[data-testid="approve-issue"]') && !document.querySelector('[data-testid="approve-issue"]').disabled`, 'Approve enabled after pairing pre-existing owner workspace', 20_000);
+      await pageD.eval(`document.querySelector('[data-testid="approve-issue"]').click()`);
+      await pageD.waitFor(`document.querySelector('[data-testid="approve-active"]') && document.querySelector('[data-testid="approve-active"]').innerText.includes('Pass active')`, 'Pass active confirmation', 20_000);
+      await pageD.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+      const approvedPoll = await mcp('mapae_poll_approval', { requestId: cibaReq.requestId, pollToken: cibaReq.pollToken });
+      assert.equal(approvedPoll.status, 'approved');
+      assert.match(approvedPoll.proxyToken, /^mpt_/);
+      assert.equal(approvedPoll.disposablePassAddress, cibaReq.disposablePassAddress);
+      const cibaToken = approvedPoll.proxyToken;
+
+      const cibaQuote = await mcp('mapae_quote', { merchantId: 'homecraft', sku: 'hc-mist-400', proxyToken: cibaToken });
+      const idemKey = `idem_browser_e2e_${Date.now()}`;
+      const pay1 = await mcp('mapae_pay', { orderId: cibaQuote.orderId, proxyToken: cibaToken, idempotencyKey: idemKey });
+      assert.ok(['settled', 'auto_settled'].includes(pay1.decision), `Expected settled pay, got ${pay1.decision}: ${pay1.reason ?? ''}`);
+      const pay2 = await mcp('mapae_pay', { orderId: cibaQuote.orderId, proxyToken: cibaToken, idempotencyKey: idemKey });
+      assert.equal(pay2.idempotentReplay, true, 'Idempotent retry did not replay');
+      assert.equal(pay2.receiptId, pay1.receiptId, 'Idempotent retry returned a different receipt');
+      const cibaStatus = await mcp('mapae_status', { proxyToken: cibaToken });
+      const expectedSpent = pay1.amountKrw ?? cibaQuote.amountKrw;
+      assert.equal(cibaStatus.mapae.spentKrw, expectedSpent, `Double charge detected: spent ${cibaStatus.mapae.spentKrw} != ${expectedSpent}`);
+
+      const cibaClosed = await mcp('mapae_close', { proxyToken: cibaToken });
+      assert.equal(cibaClosed.status, 'closed');
+      const postCloseQuote = await mcp('mapae_quote', { merchantId: 'reviewpulse', sku: 'reviews-top20' });
+      let postCloseRejected = false;
+      try {
+        const postClosePay = await mcp('mapae_pay', { orderId: postCloseQuote.orderId, proxyToken: cibaToken });
+        postCloseRejected = String(postClosePay.decision).startsWith('blocked');
+      } catch {
+        postCloseRejected = true;
+      }
+      assert.equal(postCloseRejected, true, 'Post-close mapae_pay was not rejected');
+
+      // The pass lives in Context D's (sandbox owner) workspace
+      await pageD.send('Page.navigate', { url: `${BASE_URL}/app/wallets` });
+      await pageD.waitFor(`(() => {
+        const sec = document.querySelector('[data-testid="scoped-passes"]');
+        if (!sec) return false;
+        const row = Array.from(sec.querySelectorAll('li')).find(li => li.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]'));
+        return row && row.innerText.includes('Authority sealed');
+      })()`, 'Closed pass shows authority sealed in Wallets', 20_000);
+      assertNoErrors(pageD, 'Context D (CIBA)');
+      console.log(`[11/14] CIBA: mapae_request -> fresh browser unauthenticated (Approve locked, Sandbox badge, unverified requester, scope root) -> explicit Sandbox owner session -> approve (1440 ${approveDesktopShot} + 390 ${approveMobileShot}) -> poll mpt_ -> pay -> idempotent replay -> close -> post-close rejected -> PASS`);
+    } finally {
+      await ctxD.dispose();
+    }
 
     // 12. (c) Cross-device pairing: Context A generates QR -> brand-new Context B claims -> same workspaceId; re-claim 410
     await cdp.send('Page.navigate', { url: `${BASE_URL}/app/connections` });
@@ -589,6 +705,8 @@ async function run() {
     const ctxB = await openIsolatedContext(port, 'B');
     try {
       await ctxB.page.send('Page.navigate', { url: `${BASE_URL}${pairPath}` });
+      await ctxB.page.waitFor(`document.querySelector('[data-testid="pair-confirm-switch"]') && document.querySelector('[data-testid="confirm-pair-switch"]')`, 'Unauthenticated browser sees explicit pair confirmation (Login-CSRF guard)');
+      await ctxB.page.eval(`document.querySelector('[data-testid="confirm-pair-switch"]').click()`);
       await ctxB.page.waitFor(`location.pathname === '/app' && document.querySelector('[data-workspace-id]')?.getAttribute('data-workspace-id') === ${JSON.stringify(workspaceA)}`, 'Context B paired into workspace A', 25_000);
       assertNoErrors(ctxB.page, 'Context B');
     } finally {
@@ -601,6 +719,31 @@ async function run() {
     });
     assert.equal(reclaim.status, 410, `Re-claiming a used pairing code must be 410, got ${reclaim.status}`);
     console.log(`[12/14] Cross-Device Pairing: A QR -> clean Context B lands on /app with same workspace (${workspaceA}) + re-claim 410 -> PASS`);
+
+    // 12b. Login-CSRF guard: an already signed-in browser never auto-claims a pairing link
+    const ctxE = await openIsolatedContext(port, 'E');
+    try {
+      const pageE = ctxE.page;
+      await pageE.send('Page.navigate', { url: `${BASE_URL}/app` });
+      await pageE.waitFor(`document.querySelector('[data-workspace-id]')`, 'Context E own workspace');
+      const workspaceE = await pageE.eval(`document.querySelector('[data-workspace-id]').getAttribute('data-workspace-id')`);
+      const foreignCode = await cdp.eval(`(async () => {
+        const r = await fetch('/api/v1/pair/create', { method: 'POST', credentials: 'same-origin' });
+        return (await r.json()).code;
+      })()`);
+      assert.match(foreignCode, /^pair_/);
+      await pageE.send('Page.navigate', { url: `${BASE_URL}/pair/${foreignCode}` });
+      await pageE.waitFor(`document.querySelector('[data-testid="pair-confirm-switch"]') && document.querySelector('[data-testid="confirm-pair-switch"]')`, 'Signed-in browser sees pair confirmation card');
+      await sleep(800);
+      const stillOwnWorkspace = await pageE.eval(`fetch('/api/v1/owner/check', { credentials: 'same-origin' }).then(r => r.json()).then(j => j.workspaceId)`);
+      assert.equal(stillOwnWorkspace, workspaceE, 'Pairing link silently switched a signed-in browser (login CSRF)');
+      await pageE.eval(`document.querySelector('[data-testid="confirm-pair-switch"]').click()`);
+      await pageE.waitFor(`document.querySelector('[data-testid="pair-success"]')`, 'Explicit confirm switches workspace', 20_000);
+      assertNoErrors(pageE, 'Context E (pair confirm)');
+      console.log('[12b] Signed-in browser: pairing link requires explicit "Confirm & Switch Workspace" (no auto-claim) -> PASS');
+    } finally {
+      await ctxE.dispose();
+    }
 
     // 13. (d) Unpaired drift 401 recovery UI in clean Context C (then recover inline with a 1-time pairing code)
     const driftReq = await mcp('mapae_request', { assistantName: 'Codex', task: 'Browser E2E drift checkpoint', capUsd: 300 });
@@ -624,7 +767,7 @@ async function run() {
     try {
       await ctxC.page.send('Page.navigate', { url: `${BASE_URL}${new URL(held.driftApprovalUrl).pathname}` });
       await ctxC.page.waitFor(`document.querySelector('[data-testid="drift-approve"]') && document.querySelector('[data-testid="drift-price"]')?.innerText.includes('%')`, 'Drift approval page');
-      await ctxC.page.eval(`document.querySelector('[data-testid="drift-approve"]').click()`);
+      await ctxC.page.waitFor(`document.querySelector('[data-testid="drift-unpaired-notice"]')`, 'Proactive owner recovery card before any Approve click');
       await ctxC.page.waitFor(`(() => {
         const n = document.querySelector('[data-testid="drift-unpaired-notice"]');
         return n && n.innerText.includes('Pair this device') && document.querySelector('#drift-pair-code')

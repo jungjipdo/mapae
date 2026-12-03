@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link2, Plus, ShieldCheck, X } from 'lucide-react';
+import { FlaskConical, Link2, Plus, ShieldCheck, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
 import type { MandateItem, WalletAccount, WorkspaceSnapshot } from '../domain/types';
 import { formatUsd, localizeDynamicText, useI18n } from '../i18n';
@@ -24,12 +24,13 @@ function chainLabel({ chainName, chainId }: WalletAccount): string {
 }
 
 function TopUpDialog({
-  wallet, mutate, busy, close,
+  wallet, mutate, busy, close, sandbox,
 }: {
   wallet: WalletAccount;
   mutate: SnapshotMutation;
   busy: boolean;
   close: () => void;
+  sandbox: boolean;
 }) {
   const { t } = useI18n();
   const [amount, setAmount] = useState('');
@@ -49,7 +50,7 @@ function TopUpDialog({
     const success = await mutate((current) => {
       if (!current.wallets.some(({ id, connected }) => id === wallet.id && connected)) return current;
       return mapaeClient.fundWallet(current, wallet.id, cents / 100);
-    }, t.wallets.toastFunded);
+    }, sandbox ? t.v2.honest.limitAdjusted : t.wallets.toastFunded);
     if (success) close();
   }
 
@@ -64,8 +65,9 @@ function TopUpDialog({
       <form onSubmit={topUp} className="space-y-4 p-4">
         <header className="flex items-start justify-between gap-2 border-b border-line pb-3">
           <div className="min-w-0">
-            <h2 id="fund-wallet-title" className="text-lg font-semibold">{t.actions.topUp}</h2>
+            <h2 id="fund-wallet-title" className="text-lg font-semibold">{sandbox ? t.v2.honest.adjustLimit : t.actions.topUp}</h2>
             <div className="mt-1 text-sm text-muted">{wallet.label}</div>
+            {sandbox && <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted">{t.v2.honest.poolsSubtitle}</p>}
           </div>
           <button type="button" onClick={close} title={t.mandates.close} aria-label={t.mandates.close} className="grid size-9 shrink-0 place-items-center rounded-lg text-muted hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent">
             <X size={18} strokeWidth={1.5} aria-hidden="true" />
@@ -88,7 +90,7 @@ function TopUpDialog({
         <footer className="flex justify-end gap-2 border-t border-line pt-3">
           <button type="button" onClick={close} className={actionClass}>{t.mandates.cancel}</button>
           <button type="submit" disabled={busy || !validAmount} className="min-h-9 rounded-lg bg-accent px-3 font-medium text-on-accent hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50">
-            {t.actions.topUp}
+            {sandbox ? t.v2.honest.adjustLimit : t.actions.topUp}
           </button>
         </footer>
       </form>
@@ -157,14 +159,20 @@ function ScopedPassesSection({ mandates }: { mandates: MandateItem[] }) {
 }
 
 export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [topUpId, setTopUpId] = useState<string | null>(null);
+  const sandbox = snapshot.env === 'Sandbox';
   const selectedWallet = snapshot.wallets.find(({ id }) => id === topUpId);
   const connected = snapshot.wallets.filter((wallet) => wallet.connected);
   const available = connected.reduce((sum, wallet) => sum + Math.max(0, wallet.balanceUsd - wallet.reservedUsd), 0);
   const reserved = connected.reduce((sum, wallet) => sum + wallet.reservedUsd, 0);
+  const balanceStatLabel = sandbox
+    ? t.wallets.availableBalance
+    : locale === 'ko'
+      ? '연결 지갑 잔액 (읽기 전용)'
+      : 'Wallet Balance (Read-Only)';
   const stats = [
-    [t.wallets.availableBalance, formatUsd(available)],
+    [balanceStatLabel, formatUsd(available)],
     [t.wallets.reservedByMandates, formatUsd(reserved)],
     [t.wallets.activeRails, count(snapshot.rails.filter(({ status }) => status === 'Active').length)],
     [t.wallets.connectedChains, count(new Set(connected.map(({ chainId }) => chainId)).size)],
@@ -195,7 +203,15 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
       <ScopedPassesSection mandates={snapshot.mandates} />
 
       <section aria-labelledby="connected-wallets" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
-        <h2 id="connected-wallets" className="border-b border-line px-4 py-3.5 text-[16px] font-semibold">{t.wallets.connectedWallets}</h2>
+        <header className="border-b border-line px-4 py-3.5">
+          <h2 id="connected-wallets" className="text-[16px] font-semibold">{sandbox ? t.v2.honest.poolsTitle : t.wallets.connectedWallets}</h2>
+          {sandbox && (
+            <p className="mt-1 flex items-start gap-1.5 text-[13.5px] leading-relaxed text-ink-2" data-testid="sandbox-pools-note">
+              <FlaskConical size={15} strokeWidth={1.75} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+              {t.v2.honest.poolsSubtitle}
+            </p>
+          )}
+        </header>
         <div className={`hidden gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid ${walletColumns}`}>
           <span>{t.wallets.wallet}</span><span>{t.wallets.chainAsset}</span><span className="text-right">{t.wallets.balanceReserve}</span><span>{t.wallets.supportedRails}</span><span className="text-right">{t.wallets.action}</span>
         </div>
@@ -220,9 +236,13 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
               </div>
               <div className="order-4 justify-self-end xl:order-none">
                 {wallet.connected ? (
-                  <button type="button" aria-haspopup="dialog" onClick={() => setTopUpId(wallet.id)} disabled={busy} className={actionClass}>
-                    <Plus size={15} strokeWidth={1.5} aria-hidden="true" />{t.actions.topUp}
-                  </button>
+                  sandbox ? (
+                    <button type="button" aria-haspopup="dialog" onClick={() => setTopUpId(wallet.id)} disabled={busy} className={actionClass}>
+                      <Plus size={15} strokeWidth={1.5} aria-hidden="true" />{t.v2.honest.adjustLimit}
+                    </button>
+                  ) : (
+                    <StatusChip label={locale === 'ko' ? '비수탁 · 읽기 전용' : 'Non-custodial'} tone="neutral" />
+                  )
                 ) : (
                   <button type="button" onClick={() => connect(wallet.id)} disabled={busy} className={actionClass}>
                     <Link2 size={15} strokeWidth={1.5} aria-hidden="true" />{t.actions.connect}
@@ -274,7 +294,7 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
           {snapshot.rails.length === 0 && <li className="px-4 py-10 text-center text-[15px] text-muted">{t.wallets.noRails}</li>}
         </ul>
       </section>
-      {selectedWallet && <TopUpDialog wallet={selectedWallet} mutate={mutate} busy={busy} close={() => setTopUpId(null)} />}
+      {selectedWallet && <TopUpDialog wallet={selectedWallet} mutate={mutate} busy={busy} close={() => setTopUpId(null)} sandbox={sandbox} />}
     </div>
   );
 }

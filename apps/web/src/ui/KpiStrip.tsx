@@ -65,11 +65,12 @@ export function KpiStrip({ tiles, selectedId, onSelect }: KpiStripProps) {
               aria-pressed={selected}
               onClick={() => onSelect(t.id)}
               title={t.exactTooltip}
-              className={`group relative flex min-w-0 flex-col justify-between px-5 py-5 text-left transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent sm:px-6 ${surface} ${odd && i === tiles.length - 1 ? 'col-span-2 lg:col-span-1' : ''}`}
+              className={`group relative flex min-w-0 flex-col justify-between px-3.5 py-4 text-left transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent sm:px-6 sm:py-5 ${surface} ${odd && i === tiles.length - 1 ? 'col-span-2 lg:col-span-1' : ''}`}
             >
               <div className={`truncate text-[14px] font-medium ${selected ? 'text-ink' : 'text-muted'}`}>{t.label}</div>
               <div
-                className={`mt-2 truncate text-[32px] font-semibold leading-[1.08] tracking-[-0.032em] tnum sm:text-[38px] ${selected ? 'text-ink' : 'text-ink-2'}`}
+                data-testid="kpi-value"
+                className={`mt-2 truncate text-[22px] font-semibold leading-[1.08] tracking-[-0.032em] tnum sm:text-[32px] xl:text-[36px] ${selected ? 'text-ink' : 'text-ink-2'}`}
               >
                 {t.value}
               </div>

@@ -187,14 +187,15 @@ const KO_COPY_MAP: Record<string, string> = {
   // Reasons
   'ExceedsMapaeCap · $7.83 remaining': '한도 초과 차단 · 잔여 $7.83',
   'ExceedsMapaeCap · $16.80 remaining': '한도 초과 차단 · 잔여 $16.80',
-  'Settled via HSP · HSK anchored': 'HSP 정산 완료 · HSK 앵커링',
-  'Settled via EIP-3009 · HSK anchored': 'EIP-3009 정산 완료 · HSK 앵커링',
+  'Settled via HSP (Sandbox simulation)': 'HSP 정산 (샌드박스 시뮬레이션)',
+  'Sandbox simulation (off-chain)': '샌드박스 시뮬레이션 (오프체인)',
   'Auto-settled within delegated cap': '위임 한도 내 자동 정산',
   'Auto-settled within cap': '한도 내 자동 정산',
   'Price drift +14.6% (>5% threshold)': '가격 변동 +14.6% (허용치 5% 초과)',
   'Recurring mandate settled': '정기 위임 정산 완료',
-  'MandateRevokedOnHSK · Mirrored on Sepolia': 'HSK에서 철회됨 · Sepolia 미러링 완료',
+  'Mandate revoked · CCIP simulated (Sandbox)': '위임 철회됨 · CCIP 시뮬레이션 (샌드박스)',
   'Owner approved drift · Settled via HSP': '소유자 가격 변동 승인 · HSP 정산 완료',
+  'Owner approved drift · Settled via HSP (Sandbox simulation)': '소유자 가격 변동 승인 · HSP 정산 (샌드박스 시뮬레이션)',
   // Scenario chip labels
   'Humidifier · $108': '가습기 구매 · $108',
   'Archive RPC · $240': '아카이브 RPC · $240',
@@ -203,7 +204,12 @@ const KO_COPY_MAP: Record<string, string> = {
 
 export function localizeDynamicText(text: string, locale: Locale): string {
   if (locale === 'en') return text;
-  return KO_COPY_MAP[text] ?? text;
+  if (KO_COPY_MAP[text]) return KO_COPY_MAP[text];
+  if (text.endsWith(' (sandbox sample)')) {
+    const base = text.slice(0, -' (sandbox sample)'.length);
+    return `${KO_COPY_MAP[base] ?? base} (샌드박스 샘플)`;
+  }
+  return text;
 }
 
 export { en, ko, formatUsd, formatCompactUsd, formatShare, type LocaleDict };

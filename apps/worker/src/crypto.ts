@@ -143,6 +143,13 @@ export async function sha256Base64Url(input: string): Promise<string> {
  * immediately discarded — only the public address leaves this function.
  */
 export function deriveDisposablePassAddress(vaultSecret: string, salt: string): Address {
-  const pk = keccak256(toHex(`mapae-disposable-pass:v1:${vaultSecret}:${salt}`));
-  return privateKeyToAccount(pk).address;
+  return privateKeyToAccount(deriveDisposablePassPrivateKey(vaultSecret, salt)).address;
+}
+
+/**
+ * Per-mandate isolated EIP-712 signer key (same derivation as `deriveDisposablePassAddress`).
+ * SECURITY: only ever passed in-process to the signer for a single settlement. NEVER log, persist, or return it.
+ */
+export function deriveDisposablePassPrivateKey(vaultSecret: string, salt: string): Hex {
+  return keccak256(toHex(`mapae-disposable-pass:v1:${vaultSecret}:${salt}`));
 }

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { Hex } from 'viem';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { encodeAbiParameters, encodeEventTopics, parseAbiItem, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   createDurableCoordinatorClient,
@@ -8,7 +8,14 @@ import {
 } from '../src/coordinator.js';
 import { sha256Base64Url } from '../src/crypto.js';
 import { createLocalMapaeCluster } from '../src/local-cluster.js';
-import { createAppWithEngine } from '../src/index.js';
+import {
+  computeMerchantScopeHash,
+  createAppWithEngine,
+  MAPAE_ISSUED_EVENT,
+  verifyIssueTxViaRpc,
+  type IssueTxVerificationInput,
+} from '../src/index.js';
+import { DEMO_MERCHANTS } from '../src/merchants.js';
 import { MapaeEngine } from '../src/engine.js';
 import { HspAdapter } from '../src/hsp-adapter.js';
 import { createSeededEngineAndWorkspace, WorkspaceStore } from '../src/workspace-store.js';
@@ -143,6 +150,15 @@ describe('Mapae E2E — Hardened Commercial Assistant Payment Lifecycle', () => 
     const payReceipt = ((await payRes.json()) as any).result.structuredContent;
     expect(payReceipt.decision).toBe('settled');
     expect(payReceipt.eip712Digest).toMatch(/^0x[0-9a-f]{64}$/);
+    // P0-2: zero fake on-chain hashes in SANDBOX
+    expect(payReceipt.onchainAnchored).toBe(false);
+    expect(payReceipt.settlementTxHash).toBeUndefined();
+    expect(payReceipt.hskAnchorTxHash).toBeUndefined();
+    expect(payReceipt.sandboxSettlementRef).toMatch(/^sim_settle_[0-9a-f]{24}$/);
+    expect(payReceipt.sandboxAnchorRef).toMatch(/^sim_anchor_[0-9a-f]{24}$/);
+    expect(payReceipt.reason).toBe('Settled via HSP 7-step EIP-712 (sandbox simulation · off-chain)');
+    expect(JSON.stringify(payReceipt)).not.toContain('HSK anchored');
+    expect(payReceipt.hspSteps.some((st: any) => st.step === 'eip712_sign' && st.detail.includes('0x70997970'))).toBe(false);
 
     // Replay same orderId MUST be blocked as blocked_replay
     const replayRes = await app.request('/api/v1/pay', {
@@ -177,7 +193,15 @@ describe('Mapae E2E — Hardened Commercial Assistant Payment Lifecycle', () => 
       headers: { 'X-Mapae-Owner-Session': ownerSession },
     });
     expect(revRes.status).toBe(200);
-    expect(((await revRes.json()) as any).mapae.ccipStatus).toBe('propagated');
+    const revokedView = ((await revRes.json()) as any).mapae;
+    // SANDBOX never mints a fake CCIP message: the kill-switch is local and honestly labelled `simulated`
+    expect(revokedView.ccipStatus).toBe('simulated');
+    expect(revokedView.ccipMessageId).toBeNull();
+    expect(revokedView.hskTxHash).toBeNull();
+    expect(revokedView.authorityStatus).toBe('sealed_revoked');
+    expect(revokedView.releasedAuthorityKrw).toBe(revokedView.budgetKrw - revokedView.spentKrw);
+    expect(revokedView).not.toHaveProperty('sweepStatus');
+    expect(revokedView).not.toHaveProperty('sweptAmountKrw');
 
     const postRevokeChallenge = await app.request('/merchants/reviewpulse/reviews-top20');
     const postRevokeOrderId = ((await postRevokeChallenge.json()) as any).quote.orderId;
@@ -902,6 +926,10 @@ async function bootstrapOwner(cluster: ReturnType<typeof createLocalMapaeCluster
 }
 
 describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('runs the full cross-workspace CIBA flow on /mcp with zero INVALID_PROXY_TOKEN, disposable pass vault sweep, and drift CIBA link', async () => {
     const cluster = createLocalMapaeCluster({ origin: ORIGIN, registryAddress: REGISTRY });
     const ai = mcpClient(cluster);
@@ -914,6 +942,55 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(pollTool.annotations.readOnlyHint).toBe(true);
 
     // 1. Cloud AI requests a pass on the public default workspace (no ?ws=)
+    const init = await ai.rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {} });
+    expect(init.json.result.serverInfo.version).toBe('0.3.0');
+    const closeTool = tools.find((t) => t.name === 'mapae_close');
+    expect(closeTool.description).toContain('computed locally');
+    expect(closeTool.description).not.toContain('anchored on HSK Chain');
+
+    // P1-7/P1-8: strict allowlist + hard bounds (MCP → JSON-RPC errors, REST → HTTP 400)
+    const hugeCap = await ai.call('mapae_request', { task: 'overflow', capUsd: 1_000_000_000_000 });
+    expect(hugeCap.error.message).toBe('INVALID_BUDGET_RANGE');
+    const hugeTtl = await ai.call('mapae_request', { task: 'forever', capUsd: 10, ttlHours: 100_000 });
+    expect(hugeTtl.error.message).toBe('INVALID_TTL');
+    const badCat = await ai.call('mapae_request', { task: 'weapons', capUsd: 10, allowedCategories: ['weapons'] });
+    expect(badCat.error.message).toBe('INVALID_CATEGORY');
+    const badPrimaryCat = await ai.call('mapae_request', { task: 'weapons', capUsd: 10, category: 'weapons' });
+    expect(badPrimaryCat.error.message).toBe('INVALID_CATEGORY');
+    for (const [payload, code] of [
+      [{ task: 'overflow', capUsd: 1_000_000_000_000 }, 'INVALID_BUDGET_RANGE'],
+      [{ task: 'dust', capUsd: 0.001 }, 'INVALID_BUDGET_RANGE'],
+      [{ task: 'forever', capUsd: 10, ttlHours: 100_000 }, 'INVALID_TTL'],
+      [{ task: 'fractional', capUsd: 10, ttlHours: 1.5 }, 'INVALID_TTL'],
+      [{ task: 'weapons', capUsd: 10, allowedCategories: ['weapons'] }, 'INVALID_CATEGORY'],
+      [{ task: 'weapons', capUsd: 10, categories: ['Weapons'] }, 'INVALID_CATEGORY'],
+    ] as const) {
+      const rest = await cluster.request('/api/v1/mapae', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      expect(rest.status).toBe(400);
+      expect(((await rest.json()) as any).error).toBe(code);
+    }
+
+    // Prototype-pollution guard: inherited keys are never merchants
+    for (const merchantId of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      const protoQuote = await cluster.request('/api/v1/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ merchantId }),
+      });
+      expect(protoQuote.status).toBe(400);
+      expect(((await protoQuote.json()) as any).error).toBe('UNKNOWN_MERCHANT');
+    }
+    expect((await ai.call('mapae_quote', { merchantId: 'constructor' })).error.message).toBe('UNKNOWN_MERCHANT');
+
+    // Real owner opened /app BEFORE asking the AI assistant (their workspace pre-exists the request)
+    const owner = await bootstrapOwner(cluster);
+    expect(owner.workspaceId).toMatch(/^ws_/);
+    await new Promise((r) => setTimeout(r, 5));
+
     const req = (await ai.call('mapae_request', {
       assistantName: 'Claude Code',
       task: 'Quiet humidifier procurement',
@@ -921,6 +998,11 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
       allowedCategories: ['review_api', 'shopping'],
     })).result.structuredContent;
     expect(req.requestId).toMatch(/^req_[a-f0-9]{32}$/);
+    // Exact USD → micro-USDC (never "149999759")
+    expect(req.budgetUsdcMicros).toBe('150000000');
+    expect(req.authorityStatus).toBe('pending');
+    expect(req.releasedAuthorityKrw).toBe(0);
+    expect(req.requesterVerified).toBe(false);
     expect(req.pollToken).toMatch(/^mpp_[a-f0-9]{48}$/);
     expect(req.approvalUrl).toBe(`${ORIGIN}/approve/${req.requestId}`);
     expect(req.disposablePassAddress).toMatch(/^0x[0-9a-fA-F]{40}$/);
@@ -935,7 +1017,14 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     // 2. Public safe summary never leaks poll/proxy tokens
     const summaryRes = await cluster.request(`/api/v1/approve/${req.requestId}`);
     expect(summaryRes.status).toBe(200);
+    // Read-only summary never mints approval cookies / capabilities
+    expect(setCookies(summaryRes)).toEqual([]);
+    expect(summaryRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(summaryRes.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(summaryRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+    expect(summaryRes.headers.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
     const summaryText = await summaryRes.text();
+    expect(summaryText).not.toContain('approvalCsrf');
     expect(summaryText).not.toContain('mpp_');
     expect(summaryText).not.toContain('pollTokenHash');
     const summary = JSON.parse(summaryText).request;
@@ -943,10 +1032,51 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(summary.disposablePassAddress).toBe(req.disposablePassAddress);
     expect(summary.registryAddress).toBe(REGISTRY);
     expect(summary.chainId).toBe(133);
+    // Anti-spoofing: No-Auth /mcp requester is never "verified"; mode is surfaced honestly
+    expect(summary.requesterVerified).toBe(false);
+    expect(summary.hspMode).toBe('SANDBOX');
 
-    // 3. Owner approves from a DIFFERENT browser workspace (even after a workspace reset!)
-    const owner = await bootstrapOwner(cluster);
-    expect(owner.workspaceId).toMatch(/^ws_/);
+    // Read-only owner probe: never mints a workspace or cookies
+    const anonCheck = await cluster.request('/api/v1/owner/check');
+    expect(anonCheck.status).toBe(200);
+    expect(setCookies(anonCheck)).toEqual([]);
+    expect(await anonCheck.json()).toEqual({
+      authenticated: false,
+      workspaceId: null,
+      mode: 'SANDBOX',
+      createdAt: null,
+      walletSiweBound: false,
+    });
+
+    // P0-1 RESIDUAL exploit regression: the agent mints a fresh owner workspace AFTER its own request
+    // (cookie-jar POST /api/v1/owner/session) and tries to approve → 403, request stays pending
+    const attacker = await bootstrapOwner(cluster);
+    const selfApprove2Step = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: attacker.cookie },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    expect(selfApprove2Step.status).toBe(403);
+    expect(((await selfApprove2Step.json()) as any).error).toBe('OWNER_WORKSPACE_MUST_PREEXIST');
+    const selfReject2Step = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: attacker.cookie },
+      body: JSON.stringify({ decision: 'reject' }),
+    });
+    expect(selfReject2Step.status).toBe(403);
+    const attackerCheck = (await (await cluster.request('/api/v1/owner/check', { headers: { Cookie: attacker.cookie } })).json()) as any;
+    expect(Date.parse(attackerCheck.createdAt)).toBeGreaterThanOrEqual(Date.parse(summary.createdAt));
+    expect(((await (await cluster.request(`/api/v1/approve/${req.requestId}`)).json()) as any).request.status).toBe('pending');
+
+    // 3. Owner approves from a DIFFERENT (pre-existing) browser workspace (even after a workspace reset!)
+    const ownerCheck = await cluster.request('/api/v1/owner/check', { headers: { Cookie: owner.cookie } });
+    expect(setCookies(ownerCheck)).toEqual([]);
+    const ownerCheckJson = (await ownerCheck.json()) as any;
+    expect(ownerCheckJson).toMatchObject({ authenticated: true, workspaceId: owner.workspaceId, mode: 'SANDBOX', walletSiweBound: false });
+    expect(Date.parse(ownerCheckJson.createdAt)).toBeLessThan(Date.parse(summary.createdAt));
+    // Knowing a workspace id (agent ?ws= selector) is NOT an owner credential
+    const selectorOnlyCheck = await cluster.request(`/api/v1/owner/check?ws=${owner.workspaceId}`);
+    expect(((await selectorOnlyCheck.json()) as any).authenticated).toBe(false);
     const resetBeforeApprove = await cluster.request('/api/v1/workspace/reset', {
       method: 'POST',
       headers: { Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
@@ -960,6 +1090,31 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
       body: JSON.stringify({ decision: 'approve', capUsd: 150 }),
     });
     expect(cookielessSelfApprove.status).toBe(401);
+    expect(setCookies(cookielessSelfApprove)).toEqual([]);
+
+    // P0-1 regression: a client-forged "approval CSRF" cookie + matching header can NEVER bootstrap an approver
+    const forgedCsrf = '0'.repeat(32);
+    const csrfSelfApprove = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `mapae_approve_csrf=${forgedCsrf}`,
+        'X-Mapae-Approve-Csrf': forgedCsrf,
+      },
+      body: JSON.stringify({ decision: 'approve', capUsd: 150 }),
+    });
+    expect(csrfSelfApprove.status).toBe(401);
+    expect(((await csrfSelfApprove.json()) as any).error).toBe('OWNER_CREDENTIAL_REQUIRED');
+    expect(setCookies(csrfSelfApprove)).toEqual([]);
+    // A forged mapae_ws cookie without the matching owner secret is also rejected
+    const forgedWs = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: `mapae_ws=${owner.workspaceId}; mapae_owner=ownc_${'0'.repeat(32)}` },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    expect(forgedWs.status).toBe(401);
+    const stillPending = ((await (await cluster.request(`/api/v1/approve/${req.requestId}`)).json()) as any).request;
+    expect(stillPending.status).toBe('pending');
 
     const spoofed = await cluster.request(`/api/v1/approve/${req.requestId}/decision?ws=${owner.workspaceId}`, {
       method: 'POST',
@@ -983,6 +1138,21 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     });
     expect(ttlEscalation.status).toBe(400);
 
+    const catEscalation = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ decision: 'approve', allowedCategories: ['cloud'] }),
+    });
+    expect(catEscalation.status).toBe(400);
+    expect(((await catEscalation.json()) as any).error).toBe('INVALID_CATEGORY_EXCEEDS_REQUEST');
+    const unknownCat = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ decision: 'approve', allowedCategories: ['weapons'] }),
+    });
+    expect(unknownCat.status).toBe(400);
+    expect(((await unknownCat.json()) as any).error).toBe('INVALID_CATEGORY');
+
     const badTx = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
@@ -1004,8 +1174,15 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(decision.mapae.hasProxyToken).toBe(true);
     expect(decision.mapae.disposablePassAddress).toBe(req.disposablePassAddress);
     expect(decision.mapae.hskIssueTxHash).toBe(hskIssueTxHash);
+    // Unverifiable owner tx (offline verifier) is surfaced honestly, never as an on-chain anchor
+    expect(decision.mapae.hskIssueTxVerified).toBe(false);
+    expect(decision.request.hskIssueTxVerified).toBe(false);
+    expect(decision.mapae.hskTxHash).toBeNull();
+    expect(decision.mapae.budgetUsdcMicros).toBe('120000000');
     expect(decision.mapae.ownerWalletAddress).toBe(ownerWalletAddress);
     expect(decision.workspace.workspaceId).toBe(owner.workspaceId);
+    expect(decision.workspace.isSampleData).toBe(true);
+    expect(decision.workspace.networkLabel).toBe('HSK Testnet 133 · Sandbox');
 
     const replayDecision = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
       method: 'POST',
@@ -1036,6 +1213,12 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(pay.error).toBeUndefined();
     expect(pay.result.structuredContent.decision).toBe('settled');
     expect(pay.result.structuredContent.mandateId).toBe(approved.mandateId);
+    // P1-6: the SANDBOX EIP-712 signer is the per-mandate isolated pass key (never the shared Anvil key)
+    const signStep = pay.result.structuredContent.hspSteps.find((st: any) => st.step === 'eip712_sign');
+    expect(signStep.detail).toContain(`Signed by isolated pass signer ${req.disposablePassAddress.slice(0, 10)}… (sandbox EIP-712)`);
+    expect(signStep.detail).not.toContain('0x70997970');
+    expect(pay.result.structuredContent.onchainAnchored).toBe(false);
+    expect(pay.result.structuredContent.settlementTxHash).toBeUndefined();
 
     // Strict idempotent retry with same idempotencyKey returns original settled receipt with ZERO double-charge
     const retry = (
@@ -1061,10 +1244,28 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
 
     const closed = (await ai.call('mapae_close', { proxyToken })).result.structuredContent;
     expect(closed.status).toBe('closed');
-    expect(closed.sweepStatus).toBe('swept_to_owner');
-    expect(closed.sweptAmountKrw).toBe(closed.budgetKrw - 139_000);
-    expect(closed.sweptAmountKrw).toBeGreaterThan(0);
+    expect(closed.authorityStatus).toBe('sealed_closed');
+    expect(closed.releasedAuthorityKrw).toBe(closed.budgetKrw - 139_000);
+    expect(closed.releasedAuthorityKrw).toBeGreaterThan(0);
+    expect(closed).not.toHaveProperty('sweepStatus');
+    expect(closed).not.toHaveProperty('sweptAmountKrw');
     expect(closed.merkleRoot).toMatch(/^0x[0-9a-f]{64}$/);
+
+    // P2: mapae_close is idempotent (second call returns the sealed view, no INVALID_STATE error)
+    const closedAgain = await ai.call('mapae_close', { proxyToken });
+    expect(closedAgain.error).toBeUndefined();
+    expect(closedAgain.result.structuredContent.status).toBe('closed');
+    expect(closedAgain.result.structuredContent.merkleRoot).toBe(closed.merkleRoot);
+
+    // P2: post-close retry of an ALREADY-SETTLED order with its original idempotencyKey returns the original receipt
+    const receiptsBeforeReplay = cluster.getRuntime(owner.workspaceId)!.engine.snapshot().receipts.length;
+    const postCloseReplay = (
+      await ai.call('mapae_pay', { orderId: quote.orderId, proxyToken, idempotencyKey: 'idem_hum_001' })
+    ).result.structuredContent;
+    expect(postCloseReplay.decision).toBe('settled');
+    expect(postCloseReplay.idempotentReplay).toBe(true);
+    expect(postCloseReplay.receiptId).toBe(pay.result.structuredContent.receiptId);
+    expect(cluster.getRuntime(owner.workspaceId)!.engine.snapshot().receipts.length).toBe(receiptsBeforeReplay);
 
     // Post-close mapae_pay on a fresh quote MUST be rejected (authority sealed)
     const postCloseQuote = (await ai.call('mapae_quote', { merchantId: 'reviewpulse', sku: 'reviews-top20' })).result
@@ -1078,6 +1279,17 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     const wsText = await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).text();
     expect(wsText).not.toContain(proxyToken);
     expect(wsText).not.toContain('pvs_');
+    expect(wsText).not.toMatch(/swept|sweepStatus|HSK anchored|Mirrored on Sepolia/);
+    const wsJson = JSON.parse(wsText).workspace;
+    const closedRow = wsJson.mandates.find((m: any) => m.id === approved.mandateId);
+    expect(closedRow.authorityStatus).toBe('sealed_closed');
+    expect(closedRow.releasedAuthorityUsd).toBeGreaterThan(0);
+    expect(wsJson.mandates.every((m: any) => m.ccipDestinations.every((d: any) => d.status !== 'mirrored'))).toBe(true);
+    for (const a of wsJson.activities) {
+      expect(a.settlementTx).toBeNull();
+      expect(a.hskAnchorTx).toBeNull();
+    }
+    expect(wsJson.activities.filter((a: any) => a.id.startsWith('act-')).every((a: any) => a.reason.endsWith('(sandbox sample)'))).toBe(true);
     const ownerEngine = cluster.getRuntime(owner.workspaceId)!.engine;
     expect(ownerEngine.snapshot().mapaes[approved.mandateId].requestId).toBe(req.requestId);
     const defaultEngine = cluster.getRuntime('default')!.engine;
@@ -1086,6 +1298,8 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     // 6. Revoke sweep + drift CIBA link on a second pass
     const req2 = (await ai.call('mapae_request', { assistantName: 'Codex', task: 'Drift check', capUsd: 300 })).result
       .structuredContent;
+    // Narrow default scope when allowedCategories is omitted (shopping → shopping + review_api, never cloud)
+    expect(req2.allowedCategories).toEqual(['shopping', 'review_api']);
     await cluster.request(`/api/v1/approve/${req2.requestId}/decision`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
@@ -1109,6 +1323,15 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(held.driftRequestId).toMatch(/^drift_[a-f0-9]{32}$/);
     expect(held.driftApprovalUrl).toBe(`${ORIGIN}/approve/drift/${held.driftRequestId}`);
     expect(held.driftPollToken).toMatch(/^mpp_/);
+
+    // P2: a retried hold on the same (mandate, order) reuses the pending drift request instead of duplicating it
+    const heldAgain = (await ai.call('mapae_pay', { orderId: q2.orderId, proxyToken: tok2 })).result.structuredContent;
+    expect(heldAgain.decision).toBe('held_price_drift');
+    expect(heldAgain.driftRequestId).toBe(held.driftRequestId);
+    expect(heldAgain.driftPollToken).not.toBe(held.driftPollToken);
+    const altPoll = (await ai.call('mapae_poll_approval', { requestId: heldAgain.driftRequestId, pollToken: heldAgain.driftPollToken }))
+      .result.structuredContent;
+    expect(altPoll.status).toBe('pending');
 
     const driftSummary = ((await (await cluster.request(`/api/v1/approve/drift/${held.driftRequestId}`)).json()) as any).drift;
     expect(driftSummary.status).toBe('pending');
@@ -1160,8 +1383,10 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
       headers: { Cookie: owner.cookie, 'X-Mapae-Owner-Session': ownerSess },
     });
     const revoked = ((await revokeRes.json()) as any).mapae;
-    expect(revoked.sweepStatus).toBe('revoked_swept');
-    expect(revoked.sweptAmountKrw).toBe(revoked.budgetKrw - 155_000);
+    expect(revoked.authorityStatus).toBe('sealed_revoked');
+    expect(revoked.releasedAuthorityKrw).toBe(revoked.budgetKrw - 155_000);
+    expect(revoked.ccipStatus).toBe('simulated');
+    expect(revoked.ccipMessageId).toBeNull();
 
     // Rejected request → poll returns rejected only
     const req3 = (await ai.call('mapae_request', { task: 'Reject me', capUsd: 10 })).result.structuredContent;
@@ -1261,6 +1486,12 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(plainMethod.headers.get('Location')).toContain('error=invalid_request');
     const wrongRedirect = await cluster.request(`/oauth/authorize?${authorizeQs({ redirect_uri: 'https://evil.example/cb' })}`);
     expect(wrongRedirect.status).toBe(400);
+    // RFC 8707: only the protected /mcp/oauth resource is a valid audience (No-Auth /mcp and bare origin rejected)
+    for (const resource of [`${ORIGIN}/mcp`, ORIGIN]) {
+      const badResource = await cluster.request(`/oauth/authorize?${authorizeQs({ resource })}`);
+      expect(badResource.status).toBe(302);
+      expect(badResource.headers.get('Location')).toContain('error=invalid_target');
+    }
 
     const consentAndApprove = async (cookie?: string) => {
       const consent = await cluster.request(`/oauth/authorize?${authorizeQs()}`, { headers: cookie ? { Cookie: cookie } : {} });
@@ -1355,7 +1586,7 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(tokenRes.status).toBe(200);
     expect(tokenRes.headers.get('Cache-Control')).toBe('no-store');
     const tokens = (await tokenRes.json()) as any;
-    expect(tokens).toMatchObject({ token_type: 'Bearer', expires_in: 86400, scope: 'mapae:payments' });
+    expect(tokens).toMatchObject({ token_type: 'Bearer', expires_in: 3600, scope: 'mapae:payments' });
     expect(tokens.access_token).toMatch(/^mpo_/);
     expect(tokens.refresh_token).toMatch(/^mpr_/);
     expect(tokens.workspaceId).toBeUndefined();
@@ -1366,6 +1597,9 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(oauthList.status).toBe(200);
     expect(oauthList.json.result.tools).toHaveLength(6);
     const oauthReq = (await oauthAi.call('mapae_request', { task: 'OAuth-bound mission', capUsd: 50 })).result.structuredContent;
+    expect(oauthReq.requesterVerified).toBe(true);
+    const oauthSummary = ((await (await cluster.request(`/api/v1/approve/${oauthReq.requestId}`)).json()) as any).request;
+    expect(oauthSummary.requesterVerified).toBe(true);
     expect(cluster.getRuntime(boundWs)!.engine.snapshot().mapaes[oauthReq.mandateId]).toBeDefined();
     expect(cluster.getRuntime('default')?.engine.snapshot().mapaes[oauthReq.mandateId]).toBeUndefined();
 
@@ -1388,6 +1622,57 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     const legacyBearer = mcpClient(cluster, '/mcp', { Authorization: `Bearer ${tokens.access_token}` });
     const legacyReq = (await legacyBearer.call('mapae_request', { task: 'Bearer on /mcp', capUsd: 20 })).result.structuredContent;
     expect(cluster.getRuntime(boundWs)!.engine.snapshot().mapaes[legacyReq.mandateId]).toBeDefined();
+    expect(legacyReq.requesterVerified).toBe(false);
+
+    // Token endpoint rejects a /mcp audience too
+    const thirdForTarget = await consentAndApprove(first.cookie);
+    const mcpAudience = await cluster.request('/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: thirdForTarget.code,
+        redirect_uri: redirectUri,
+        client_id: client.client_id,
+        code_verifier: verifier,
+        resource: `${ORIGIN}/mcp`,
+      }).toString(),
+    });
+    expect(mcpAudience.status).toBe(400);
+    expect(((await mcpAudience.json()) as any).error).toBe('invalid_target');
+
+    // OAuth 2.1 auth-code replay revokes the token family minted from that code
+    const fourth = await consentAndApprove(first.cookie);
+    const codeExchange = () =>
+      cluster.request('/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: fourth.code,
+          redirect_uri: redirectUri,
+          client_id: client.client_id,
+          code_verifier: verifier,
+        }).toString(),
+      });
+    const minted = await codeExchange();
+    expect(minted.status).toBe(200);
+    const mintedTokens = (await minted.json()) as any;
+    const mintedList = await mcpClient(cluster, '/mcp/oauth', { Authorization: `Bearer ${mintedTokens.access_token}` }).rpc('tools/list');
+    expect(mintedList.status).toBe(200);
+    const codeReplay = await codeExchange();
+    expect(codeReplay.status).toBe(400);
+    expect(((await codeReplay.json()) as any).error).toBe('invalid_grant');
+    const afterCodeReplay = await mcpClient(cluster, '/mcp/oauth', { Authorization: `Bearer ${mintedTokens.access_token}` }).rpc('tools/list');
+    expect(afterCodeReplay.status).toBe(401);
+    const refreshAfterCodeReplay = await cluster.request('/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: mintedTokens.refresh_token, client_id: client.client_id }),
+    });
+    expect(refreshAfterCodeReplay.status).toBe(400);
+    // The unrelated original token family is untouched
+    expect((await oauthAi.rpc('tools/list')).status).toBe(200);
 
     // Refresh-token rotation (JSON body) + OAuth 2.1 reuse detection revoking full token family
     const refreshRes = await cluster.request('/oauth/token', {
@@ -1483,6 +1768,10 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
       return { res, body };
     };
 
+    // A public /mcp request created BEFORE the wallet workspace exists
+    const ai = mcpClient(cluster);
+    const preReq = (await ai.call('mapae_request', { task: 'SIWE-bound approval', capUsd: 25 })).result.structuredContent;
+
     const first = await signIn();
     expect(first.res.status).toBe(200);
     const firstJson = (await first.res.json()) as any;
@@ -1492,6 +1781,31 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(firstJson.workspaceId).toMatch(/^ws_/);
     expect(firstJson.workspace.workspaceId).toBe(firstJson.workspaceId);
     const desktopCookie = cookieHeaderFrom(first.res);
+    // Throwaway SIWE wallet created AFTER an unbound request MUST NOT bypass pre-existence (403)
+    const siweCheck = (await (await cluster.request('/api/v1/owner/check', { headers: { Cookie: desktopCookie } })).json()) as any;
+    expect(siweCheck.walletSiweBound).toBe(true);
+    const siweApproveEarlier = await cluster.request(`/api/v1/approve/${preReq.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: desktopCookie },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    expect(siweApproveEarlier.status).toBe(403);
+    expect(((await siweApproveEarlier.json()) as any).error).toBe('OWNER_WORKSPACE_MUST_PREEXIST');
+    // A subsequent request created AFTER the SIWE workspace existed CAN be approved by that owner
+    await new Promise((r) => setTimeout(r, 5));
+    const postSiweReq = (await ai.call('mapae_request', { task: 'Post-SIWE owner request', capUsd: 40 })).result
+      .structuredContent;
+    const siweApproveSubsequent = await cluster.request(`/api/v1/approve/${postSiweReq.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: desktopCookie },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    expect(siweApproveSubsequent.status).toBe(200);
+    // Clients can never forge the internal SIWE mark header
+    const forgedMark = await bootstrapOwner(cluster);
+    await cluster.request('/api/v1/workspace', { headers: { Cookie: forgedMark.cookie, 'X-Mapae-Internal-Mark-Siwe': '1' } });
+    const forgedMarkCheck = (await (await cluster.request('/api/v1/owner/check', { headers: { Cookie: forgedMark.cookie } })).json()) as any;
+    expect(forgedMarkCheck.walletSiweBound).toBe(false);
     expect(desktopCookie).toContain(`mapae_ws=${firstJson.workspaceId}`);
 
     // Exact replay of a consumed nonce → 410
@@ -1550,6 +1864,174 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
       status: 410,
     });
     expect(await client.lookupProxyToken({ proxyToken: 'mpt_unknown' })).toBeNull();
+  });
+
+  it('rate-limits anonymous write bursts per client IP with 429 RATE_LIMITED', async () => {
+    const cluster = createLocalMapaeCluster({ origin: ORIGIN });
+    const nonce = (ip: string) =>
+      cluster.request('/api/v1/auth/wallet-siwe/nonce', { method: 'POST', headers: { 'CF-Connecting-IP': ip } });
+    for (let i = 0; i < 120; i++) {
+      expect((await nonce('203.0.113.7')).status).toBe(200);
+    }
+    const limited = await nonce('203.0.113.7');
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as any).error).toBe('RATE_LIMITED');
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    // Shared bucket across write endpoints, including MCP mapae_request
+    const mcpLimited = await mcpClient(cluster, '/mcp', { 'CF-Connecting-IP': '203.0.113.7' }).rpc('tools/call', {
+      name: 'mapae_request',
+      arguments: { task: 'burst', capUsd: 1 },
+    });
+    expect(mcpLimited.status).toBe(429);
+    // Read-only MCP calls and other IPs are unaffected
+    expect((await mcpClient(cluster, '/mcp', { 'CF-Connecting-IP': '203.0.113.7' }).rpc('tools/list')).status).toBe(200);
+    expect((await nonce('198.51.100.9')).status).toBe(200);
+  });
+
+  it('requires a verified owner anchor tx in LIVE approvals and tightens scope on approval', async () => {
+    let verdict = false;
+    const verifierCalls: Array<IssueTxVerificationInput> = [];
+    const hsp = new HspAdapter({ mode: 'LIVE', mcpUrl: 'https://mcp-qa.hashkeymerchant.com/', signerPrivateKey: TEST_KEY, chainId: 177 });
+    const engine = new MapaeEngine(hsp);
+    const coordinator = createMemoryCoordinator();
+    const app = createAppWithEngine(engine, 'mainnet', {
+      workspaceId: 'ws_live_owner',
+      registryAddress: REGISTRY,
+      coordinator,
+      issueTxVerifier: async (args) => {
+        verifierCalls.push(args);
+        return verdict;
+      },
+    });
+    const mcp = async (args: Record<string, unknown>) =>
+      ((await (
+        await app.request('/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mapae_request', arguments: args } }),
+        })
+      ).json()) as any).result.structuredContent;
+    const req = await mcp({ task: 'LIVE anchored pass', capUsd: 150, allowedCategories: ['review_api', 'shopping'] });
+    expect(req.budgetUsdcMicros).toBe('150000000');
+    const decide = (body: Record<string, unknown>) =>
+      app.request(`/api/v1/approve/${req.requestId}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve', ...body }),
+      });
+    const ownerWalletAddress = '0xca3290e106cfdabd86b0a213a99e51685b58d139';
+    const txHash = `0x${'cd'.repeat(32)}`;
+
+    const noTx = await decide({ ownerWalletAddress });
+    expect(noTx.status).toBe(403);
+    expect(((await noTx.json()) as any).error).toBe('LIVE_ANCHOR_TX_UNVERIFIED');
+    const unverified = await decide({ ownerWalletAddress, hskIssueTxHash: txHash });
+    expect(unverified.status).toBe(403);
+    expect(((await unverified.json()) as any).error).toBe('LIVE_ANCHOR_TX_UNVERIFIED');
+    expect(verifierCalls.at(-1)).toEqual({
+      chainId: 177,
+      txHash,
+      registryAddress: REGISTRY,
+      expectedOwner: ownerWalletAddress,
+      expectedAgentSigner: req.disposablePassAddress,
+      maxBudgetUsdcMicros: '150000000',
+      expectedScopeHash: null,
+    });
+
+    verdict = true;
+    const ok = await decide({ ownerWalletAddress, hskIssueTxHash: txHash, allowedCategories: ['shopping'], allowedMerchants: ['homecraft'] });
+    expect(ok.status).toBe(200);
+    const okJson = (await ok.json()) as any;
+    expect(okJson.request.hskIssueTxVerified).toBe(true);
+    expect(okJson.request.hspMode).toBe('LIVE');
+    expect(okJson.mapae.hskIssueTxVerified).toBe(true);
+    expect(okJson.mapae.allowedCategories).toEqual(['shopping']);
+    expect(okJson.mapae.budgetUsdcMicros).toBe('150000000');
+    expect(okJson.workspace.networkLabel).toBe('HSK Mainnet 177 · Live');
+    expect(okJson.workspace.isSampleData).toBe(false);
+    const row = okJson.workspace.mandates.find((m: any) => m.id === okJson.mapae.mandateId);
+    expect(row.allowedMerchants).toEqual(['HomeCraft Store']);
+    // Merchant restriction binds the exact on-chain scope root (single leaf = keccak256(abi.encodePacked(payTo)))
+    expect(verifierCalls.at(-1)!.expectedScopeHash).toBe(computeMerchantScopeHash([DEMO_MERCHANTS.homecraft.payTo]));
+    // Verified owner anchor surfaces as hskTxHash; never synthesized
+    expect(row.hskTxHash).toBe(txHash);
+
+    // 1-time anchor tx replay lock: the same issue tx can never back a second approval request
+    const req2 = await mcp({ task: 'Replay anchor', capUsd: 100, allowedCategories: ['shopping'] });
+    const replay = await app.request(`/api/v1/approve/${req2.requestId}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: 'approve', ownerWalletAddress, hskIssueTxHash: txHash }),
+    });
+    expect(replay.status).toBe(409);
+    expect(((await replay.json()) as any).error).toBe('ANCHOR_TX_ALREADY_USED');
+    expect((await coordinator.getApprovalRequest({ requestId: req2.requestId }))!.status).toBe('pending');
+    expect(await coordinator.claimAnchorTx({ txHash: txHash.toUpperCase().replace('0X', '0x'), requestId: req2.requestId })).toEqual({
+      ok: false,
+      existingRequestId: req.requestId,
+    });
+  });
+
+  it('decodes the MapaeIssued event and rejects non-issue (e.g. revoke) or mismatched txs in verifyIssueTxViaRpc', async () => {
+    const agentSigner = '0x1111111111111111111111111111111111111111';
+    const owner = '0x2222222222222222222222222222222222222222';
+    const scopeHash = computeMerchantScopeHash([DEMO_MERCHANTS.homecraft.payTo])!;
+    const issuedLog = (over: { agentSigner?: string; budgetCap?: bigint; scopeHash?: Hex; expiresAt?: bigint } = {}) => ({
+      address: REGISTRY,
+      topics: encodeEventTopics({
+        abi: [MAPAE_ISSUED_EVENT],
+        eventName: 'MapaeIssued',
+        args: { mandateId: `0x${'aa'.repeat(32)}`, owner: owner as Hex, agentSigner: (over.agentSigner ?? agentSigner) as Hex },
+      }),
+      data: encodeAbiParameters(
+        [{ type: 'uint8' }, { type: 'uint256' }, { type: 'bytes32' }, { type: 'uint64' }],
+        [2, over.budgetCap ?? 150_000_000n, over.scopeHash ?? scopeHash, over.expiresAt ?? BigInt(Math.floor(Date.now() / 1000) + 3600)],
+      ),
+    });
+    const revokeEvent = parseAbiItem('event MapaeRevoked(bytes32 indexed mandateId, uint64 revokedAt)');
+    const revokeLog = {
+      address: REGISTRY,
+      topics: encodeEventTopics({ abi: [revokeEvent], eventName: 'MapaeRevoked', args: { mandateId: `0x${'aa'.repeat(32)}` } }),
+      data: encodeAbiParameters([{ type: 'uint64' }], [123n]),
+    };
+    let logs: unknown[] = [];
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ jsonrpc: '2.0', id: 1, result: { status: '0x1', to: REGISTRY.toLowerCase(), logs } }),
+    );
+    const input = {
+      chainId: 177,
+      txHash: `0x${'ef'.repeat(32)}`,
+      registryAddress: REGISTRY,
+      expectedOwner: owner,
+      expectedAgentSigner: agentSigner,
+      maxBudgetUsdcMicros: '150000000',
+      expectedScopeHash: scopeHash,
+    };
+    logs = [issuedLog()];
+    expect(await verifyIssueTxViaRpc(input)).toBe(true);
+    logs = [revokeLog];
+    expect(await verifyIssueTxViaRpc(input)).toBe(false);
+    logs = [issuedLog({ agentSigner: '0x3333333333333333333333333333333333333333' })];
+    expect(await verifyIssueTxViaRpc(input)).toBe(false);
+    logs = [issuedLog({ budgetCap: 150_000_001n })];
+    expect(await verifyIssueTxViaRpc(input)).toBe(false);
+    logs = [issuedLog({ scopeHash: `0x${'0'.repeat(64)}` })];
+    expect(await verifyIssueTxViaRpc({ ...input, expectedScopeHash: null })).toBe(false);
+    logs = [issuedLog({ expiresAt: 1n })];
+    expect(await verifyIssueTxViaRpc(input)).toBe(false);
+    logs = [{ ...issuedLog(), address: '0x4444444444444444444444444444444444444444' }];
+    expect(await verifyIssueTxViaRpc(input)).toBe(false);
+    expect(await verifyIssueTxViaRpc({ ...input, expectedOwner: agentSigner })).toBe(false);
+  });
+
+  it('rejects anonymous LIVE owner-workspace bootstrap with 401 LIVE_SIWE_REQUIRED (zero cookies minted)', async () => {
+    const cluster = createLocalMapaeCluster({ origin: ORIGIN, mode: 'LIVE', network: 'mainnet' });
+    for (const path of ['/api/v1/owner/session', '/api/v1/owner/session?fresh=1']) {
+      const res = await cluster.request(path, { method: 'POST' });
+      expect(res.status).toBe(401);
+      expect(((await res.json()) as any).error).toBe('LIVE_SIWE_REQUIRED');
+      expect(setCookies(res)).toEqual([]);
+    }
   });
 
   it('hardens LIVE mode against fake balances and self-minting wallet funding (P1-2)', async () => {

@@ -19,7 +19,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     id: 'reviewpulse',
     name: 'ReviewPulse API',
     category: 'review_api',
-    payTo: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+    payTo: '0x284532aE4C700453578aa5b95e5B0F9F6176081E',
     items: [
       { sku: 'reviews-top20', title: 'Top 20 humidifier review lookup API', amountKrw: 40, microFoldable: true },
       { sku: 'noise-bench', title: 'Night noise (dB) benchmark API', amountKrw: 40, microFoldable: true },
@@ -30,7 +30,8 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     id: 'homecraft',
     name: 'HomeCraft Store',
     category: 'shopping',
-    payTo: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
+    // Verified clean HomeCraft merchant payee (never an Anvil default account)
+    payTo: '0xca3290e106cfdabd86b0a213a99e51685b58d139',
     items: [
       { sku: 'hc-mist-400', title: 'HomeCraft Low-Noise Humidifier 4.2L', amountKrw: 139_000, microFoldable: false },
       { sku: 'hc-mist-400-surge', title: 'HomeCraft Low-Noise Humidifier 4.2L (Surge Demo)', amountKrw: 139_000, liveSurgeAmountKrw: 155_000, microFoldable: false },
@@ -41,7 +42,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     id: 'drpc',
     name: 'dRPC Gateway',
     category: 'cloud',
-    payTo: '0x90F79bf6EB2c4f870365E785982E1f101E93b906',
+    payTo: '0x46AD0C32E189b58c180453497AA20aE345052c1B',
     items: [
       { sku: 'archive-pack', title: 'Mainnet Archive Compute Pack', amountKrw: 150_000, microFoldable: false },
       { sku: 'trace-burst', title: 'Dedicated Trace Add-on (Burst)', amountKrw: 77_778, microFoldable: false },
@@ -51,7 +52,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     id: 'subgraph',
     name: 'Subgraph Studio',
     category: 'review_api',
-    payTo: '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65',
+    payTo: '0xce9e8f73735BBdF1eC643bAEF6820080F14bF909',
     items: [
       { sku: 'trace-query', title: 'Metered Subgraph Trace Query', amountKrw: 486, microFoldable: true },
       { sku: 'monthly-plan', title: 'Monthly Query Plan (Standing)', amountKrw: 68_056, microFoldable: false },
@@ -61,7 +62,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     id: 'modal',
     name: 'Modal Compute',
     category: 'cloud',
-    payTo: '0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc',
+    payTo: '0xa16a2a3e37BaDfA92e6A8e710bA7601db1033C74',
     items: [
       { sku: 'a100-verify', title: 'A100 Static Verification Run (2h)', amountKrw: 131_250, microFoldable: false },
       { sku: 'fuzz-burst', title: 'Fuzzing Runner Burst (3h)', amountKrw: 155_556, microFoldable: false },
@@ -71,7 +72,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     id: 'tradelens',
     name: 'TradeLens Data',
     category: 'review_api',
-    payTo: '0x976EA74026E726554dB657fA54763abd0C3a0aa9',
+    payTo: '0x45FEd58535554e9942129B1b8F65d2608d86A91d',
     items: [
       { sku: 'price-index', title: 'Regional Price Index Lookup', amountKrw: 417, microFoldable: true },
       { sku: 'supplier-pack', title: 'Verified Supplier Quote Pack', amountKrw: 100_000, microFoldable: false },
@@ -129,7 +130,7 @@ export function renderPayWithMapaeCheckoutHtml(apiBase = ''): string {
     </button>
   </div>
   <div class="meta"><span>Settlement rail</span><span>HSP Stablecoin · USDC</span></div>
-  <div class="meta"><span>Merchant settlement</span><span>0x3C44…93BC</span></div>
+  <div class="meta"><span>Merchant settlement</span><span>0xca32…d139</span></div>
   <label for="mpt">Mapae proxy token (mpt_…)</label>
   <input id="mpt" placeholder="mpt_..." autocomplete="off" />
   <button id="payBtn" class="pay" data-mapae-merchant="homecraft" data-mapae-sku="hc-mist-400">Pay with Mapae</button>

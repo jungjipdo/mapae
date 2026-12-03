@@ -17,7 +17,7 @@ export type MandateLifecycleStatus = 'pending' | 'active' | 'closed' | 'revoked'
 
 export type PaymentOutcome = 'settled' | 'auto_settled' | 'held_drift' | 'blocked_cap' | 'blocked_revoked';
 
-export type CcipPropagationStatus = 'none' | 'in_transit' | 'mirrored';
+export type CcipPropagationStatus = 'none' | 'in_transit' | 'mirrored' | 'simulated';
 
 export interface WalletAccount {
   id: string;
@@ -101,12 +101,14 @@ export interface MandateItem {
   requestId?: string | null;
   hskIssueTxHash?: string | null;
   ownerWalletAddress?: string | null;
-  sweepStatus?: PassSealStatus;
-  sweptUsd?: number;
+  /** Authority lifecycle of the non-custodial pass (sealing releases the reservation; no token transfer). */
+  authorityStatus?: MandateAuthorityStatus;
+  releasedAuthorityUsd?: number;
+  /** True only when the Worker verified the owner's MapaeRegistry.issue() tx on HSK; false = recorded but unverified. */
+  hskIssueTxVerified?: boolean;
 }
 
-/** `swept_to_owner` / `revoked_swept` mean the remaining authority was sealed and the reservation released (no token transfer). */
-export type PassSealStatus = 'none' | 'active' | 'swept_to_owner' | 'revoked_swept';
+export type MandateAuthorityStatus = 'pending' | 'active' | 'sealed_closed' | 'sealed_revoked' | 'expired';
 
 export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 
@@ -128,6 +130,10 @@ export interface ApprovalRequestSummary {
   ownerWalletAddress: string | null;
   registryAddress: string | null;
   chainId: number;
+  /** True only for requests created by an OAuth/Bearer-authenticated assistant; otherwise the name is self-declared. */
+  requesterVerified: boolean;
+  hspMode: 'LIVE' | 'SANDBOX';
+  hskIssueTxVerified?: boolean;
 }
 
 export interface PublicPassView {
@@ -242,4 +248,6 @@ export interface WorkspaceSnapshot {
   mandates: MandateItem[];
   activities: ActivityRecord[];
   onchain?: WorkspaceOnchainInfo;
+  /** True when the workspace is seeded illustrative sandbox data (never real settlements). */
+  isSampleData?: boolean;
 }

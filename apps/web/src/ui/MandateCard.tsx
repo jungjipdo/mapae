@@ -14,6 +14,8 @@ export interface MandateCardProps {
   expiresAt: string;
   walletLabel?: string;
   status: 'active' | 'revoked' | 'pending';
+  /** Sandbox: revocation propagation is simulated, never claimed as mirrored. */
+  ccipSimulated?: boolean;
   onAction?: () => void;
   actionLabel?: string;
 }
@@ -34,6 +36,7 @@ export function MandateCard({
   expiresAt,
   walletLabel,
   status,
+  ccipSimulated = false,
   onAction,
   actionLabel,
 }: MandateCardProps) {
@@ -44,7 +47,9 @@ export function MandateCard({
   const remainingUsd = status === 'revoked' ? 0 : Math.max(0, Number((capUsd - spentUsd).toFixed(2)));
   const statusLabel =
     status === 'revoked'
-      ? locale === 'ko' ? '철회됨 · CCIP 미러링' : 'Revoked · CCIP mirrored'
+      ? ccipSimulated
+        ? locale === 'ko' ? '철회됨 · CCIP 시뮬레이션' : 'Revoked · CCIP simulated'
+        : locale === 'ko' ? '철회됨 · CCIP 미러링' : 'Revoked · CCIP mirrored'
       : status === 'pending'
         ? locale === 'ko' ? '승인 대기' : 'Pending approval'
         : locale === 'ko' ? '활성 위임장' : 'Active mandate';

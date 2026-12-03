@@ -43,10 +43,24 @@ export function CopyButton({ text, label, compact = false }: { text: string; lab
 export type PassSealState = 'active' | 'sealed' | 'revoked' | 'pending' | 'expired';
 
 export function passSealState(m: MandateItem): PassSealState {
+  switch (m.authorityStatus) {
+    case 'sealed_closed':
+      return 'sealed';
+    case 'sealed_revoked':
+      return 'revoked';
+    case 'expired':
+      return 'expired';
+    case 'pending':
+      return 'pending';
+    case 'active':
+      return 'active';
+    default:
+      break;
+  }
   if (m.status === 'pending') return 'pending';
-  if (m.status === 'revoked' || m.sweepStatus === 'revoked_swept') return 'revoked';
+  if (m.status === 'revoked') return 'revoked';
   if (m.status === 'expired') return 'expired';
-  if (m.status === 'closed' || m.sweepStatus === 'swept_to_owner') return 'sealed';
+  if (m.status === 'closed') return 'sealed';
   return 'active';
 }
 
@@ -66,7 +80,7 @@ export function PassStatusChip({ mandate }: { mandate: MandateItem }) {
 
 /** Unused cap released when a pass is closed/revoked (authority sealed; reservation released, no token transfer). */
 export function releasedCapUsd(m: MandateItem): number {
-  if (typeof m.sweptUsd === 'number' && m.sweptUsd > 0) return m.sweptUsd;
+  if (typeof m.releasedAuthorityUsd === 'number' && m.releasedAuthorityUsd >= 0) return m.releasedAuthorityUsd;
   return Math.max(0, Number((m.capUsd - m.spentUsd).toFixed(2)));
 }
 

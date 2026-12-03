@@ -46,8 +46,16 @@ export interface HspExecutionResult {
   settledAmountUsdcMicros?: string;
   eip712Digest?: Hex;
   signature?: Hex;
+  /** Real on-chain settlement tx hash (LIVE only — never synthesized) */
   settlementTxHash?: Hex;
+  /** Real HSK anchor tx hash (LIVE only — never synthesized) */
   hskAnchorTxHash?: Hex;
+  /** SANDBOX-only deterministic simulation reference (NOT a transaction hash) */
+  sandboxSettlementRef?: string;
+  /** SANDBOX-only deterministic simulation reference (NOT a transaction hash) */
+  sandboxAnchorRef?: string;
+  /** Address that produced the EIP-712 signature */
+  signerAddress?: Address;
   attributionVerified?: boolean;
   error?: string;
   /** True when submit_payment was already dispatched remotely and finalization outcome is uncertain */
@@ -645,6 +653,11 @@ export class HspAdapter {
     quote: HspQuote;
     driftThresholdBps: number;
     ownerDriftApproved: boolean;
+    /**
+     * Per-mandate isolated disposable pass key (SANDBOX EIP-712 signing). In-process only — never logged,
+     * persisted, or returned. Falls back to the configured signer when omitted.
+     */
+    passSignerKey?: Hex;
     /** Pre-sign authoritative check (verifies cap, active/unrevoked state, and drift terms against live amount/payee) */
     beforeSignCheck?: (terms: {
       liveAmountMicros: string;
@@ -1225,7 +1238,8 @@ export class HspAdapter {
       };
     }
 
-    // SANDBOX mode: local Mandate EIP-712 + deterministic reference hashes
+    // SANDBOX mode: real local EIP-712 PaymentMandate signature by the isolated pass signer + simulation refs
+    // (simulation refs are NEVER exposed as transaction hashes)
     const validBefore = BigInt(Math.floor(Date.parse(params.quote.expiresAt) / 1000));
     if (validBefore <= BigInt(Math.floor(Date.now() / 1000))) {
       steps.push({
@@ -1263,7 +1277,7 @@ export class HspAdapter {
     });
 
     const signed = await signPaymentMandate(
-      this.cfg.signerPrivateKey,
+      params.passSignerKey ?? this.cfg.signerPrivateKey,
       {
         mandateId: params.mandateId,
         orderId: params.quote.orderId,
@@ -1287,29 +1301,30 @@ export class HspAdapter {
     steps.push({
       step: 'eip712_sign',
       status: 'ok',
-      detail: `Signed by isolated Signer ${signed.signerAddress.slice(0, 10)}… digest=${signed.digest.slice(0, 12)}…`,
+      detail: `Signed by isolated pass signer ${signed.signerAddress.slice(0, 10)}… (sandbox EIP-712) digest=${signed.digest.slice(0, 12)}…`,
       at: nowIso(),
     });
 
-    const settlementTxHash = deterministicBytes32(`sandbox-settlement:${params.quote.orderId}:${signed.digest}`);
-    const hskAnchorTxHash = deterministicBytes32(`sandbox-hsk-consume:${params.mandateId}:${params.quote.orderId}`);
+    // Deterministic simulation references (prefixed so they can never be mistaken for tx hashes)
+    const sandboxSettlementRef = `sim_settle_${deterministicBytes32(`sandbox-settlement:${params.quote.orderId}:${signed.digest}`).slice(2, 26)}`;
+    const sandboxAnchorRef = `sim_anchor_${deterministicBytes32(`sandbox-hsk-consume:${params.mandateId}:${params.quote.orderId}`).slice(2, 26)}`;
 
     steps.push({
       step: 'finalize_payment',
       status: 'ok',
-      detail: 'Payment Mandate bound to HSP gateway (SANDBOX)',
+      detail: 'Payment Mandate bound locally (sandbox simulation · no HSP gateway call)',
       at: nowIso(),
     });
     steps.push({
       step: 'submit_payment',
       status: 'ok',
-      detail: `Submitted SANDBOX settlement ref=${settlementTxHash.slice(0, 14)}…`,
+      detail: `Sandbox simulation ref=${sandboxSettlementRef} (off-chain · no transaction broadcast)`,
       at: nowIso(),
     });
     steps.push({
       step: 'query_payment',
       status: 'ok',
-      detail: 'Status: payment-finalized (SANDBOX)',
+      detail: 'Status: simulated-finalized (sandbox · not anchored on-chain)',
       at: nowIso(),
     });
 
@@ -1321,8 +1336,9 @@ export class HspAdapter {
       settledAmountUsdcMicros: liveAmountMicros,
       eip712Digest: signed.digest,
       signature: signed.signature,
-      settlementTxHash,
-      hskAnchorTxHash,
+      signerAddress: signed.signerAddress,
+      sandboxSettlementRef,
+      sandboxAnchorRef,
     };
   }
 

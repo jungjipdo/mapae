@@ -39,7 +39,7 @@ This skill defines strict payment operating rules for commercial AI assistants (
 2. \`mapae_poll_approval(requestId, pollToken)\` → once the user taps Approve on any phone/desktop, returns the scoped proxy token \`mpt_...\` (0 wallet keys in assistant context)
 3. \`mapae_quote(merchantId, sku)\` → fetches authoritative HSP order terms and locks price snapshot
 4. \`mapae_pay(orderId, proxyToken)\` → isolated Credential Proxy verifies policy, executes 7-step HSP settlement, and records cumulative spend on HSK Chain
-5. \`mapae_status(proxyToken)\` / \`mapae_close(proxyToken)\` → check remaining cap or close mission with anchored receipts
+5. \`mapae_status(proxyToken)\` / \`mapae_close(proxyToken)\` → check remaining cap or seal the pass (receipt Merkle root computed locally; on-chain anchoring only when live/wallet-anchored)
 
 ## Live Endpoints
 
@@ -353,7 +353,7 @@ export function buildAiPluginJson(origin: string) {
     name_for_model: 'mapae',
     description_for_human: 'Task-scoped payment passes with on-chain spend caps and one-tap revocation for AI assistants',
     description_for_model:
-      'Request task-scoped payment mandates, fetch authoritative HSP quotes, settle within budget using scoped mpt_ proxy tokens without handling card or private key credentials, and close missions with anchored receipts',
+      'Request task-scoped payment mandates, fetch authoritative HSP quotes, settle within budget using scoped mpt_ proxy tokens without handling card or private key credentials, and seal missions with a locally computed receipt Merkle root (on-chain anchoring only when live/wallet-anchored)',
     auth: { type: 'none' },
     api: {
       type: 'openapi',

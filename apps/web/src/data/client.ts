@@ -48,6 +48,18 @@ export interface ApprovalDecisionPayload {
   ttlHours?: number;
   hskIssueTxHash?: string;
   ownerWalletAddress?: string;
+  /** Optional scope tightening (engine category ids; must stay within the request). */
+  allowedCategories?: string[];
+  /** Optional merchant allowlist (merchant ids or display names known to the Worker). */
+  allowedMerchants?: string[];
+}
+
+export interface OwnerCheckResponse {
+  authenticated: boolean;
+  workspaceId: string | null;
+  mode: 'LIVE' | 'SANDBOX';
+  createdAt?: string | null;
+  walletSiweBound?: boolean;
 }
 
 export interface ApprovalDecisionResponse {
@@ -120,7 +132,6 @@ export class MapaeClient {
   private workerLive = false;
   private hasConnectedWorker = false;
   private readonly issuedTokens = new Map<string, IssuedProxyTokenHandoff>();
-  private readonly approvalCsrfTokens = new Map<string, string>();
 
   private mustFailClosed(): boolean {
     return (
@@ -365,7 +376,8 @@ export class MapaeClient {
               capUsd: capUsd ?? m.capUsd,
               status: 'active',
               proxyTokenPreview: tokenStub,
-              hskTxHash: m.hskTxHash ?? `0x${Math.random().toString(16).slice(2).padEnd(64, 'a').slice(0, 64)}`,
+              // Offline sandbox: never fabricate an on-chain tx hash
+              hskTxHash: m.hskTxHash ?? null,
             }
           : m,
       ),
@@ -391,7 +403,6 @@ export class MapaeClient {
 
     this.assertFailClosedOffline('mandate revocation');
 
-    const ccipId = `0xcc${Math.random().toString(16).slice(2).padEnd(62, '9').slice(0, 62)}`;
     const cascadeIds = new Set<string>([mandateId]);
     let grew = true;
     while (grew) {
@@ -412,8 +423,11 @@ export class MapaeClient {
           ? {
               ...m,
               status: 'revoked',
-              ccipMessageId: ccipId,
-              ccipDestinations: m.ccipDestinations.map((d) => ({ ...d, status: 'mirrored' })),
+              authorityStatus: 'sealed_revoked',
+              releasedAuthorityUsd: Math.max(0, Number((m.capUsd - m.spentUsd).toFixed(2))),
+              // Offline sandbox: CCIP propagation is simulated, never a real message id
+              ccipMessageId: null,
+              ccipDestinations: m.ccipDestinations.map((d) => ({ ...d, status: 'simulated' as const })),
             }
           : m,
       ),
@@ -443,16 +457,16 @@ export class MapaeClient {
 
     this.assertFailClosedOffline('drift settlement');
 
-    const digest = '0xab448c2a10d4e5f678901234567890abcdef1234567890abcdef12345678ab44';
     const settledActivity: ActivityRecord = {
       ...target,
       outcome: 'settled',
       relativeTime: 'Just now',
-      reason: 'Owner approved drift · Settled via HSP',
-      eip712Digest: digest,
-      settlementTx: '0xde91df91e8bcf1c87478b1abecfc9488b7ae69d358e21122334455667788de91',
-      hskAnchorTx: '0xf01246f09aa8df91e8bcf1c87478b1abecfc9488b7ae69d358e200011122f012',
-      hspSteps: buildHspSteps(target.orderId, target.amountUsd, target.asset, digest),
+      reason: 'Owner approved drift · Settled via HSP (Sandbox simulation)',
+      eip712Digest: null,
+      // Offline sandbox: never fabricate settlement / anchor tx hashes
+      settlementTx: null,
+      hskAnchorTx: null,
+      hspSteps: buildHspSteps(target.orderId, target.amountUsd, target.asset, null),
     };
 
     const nextActivities = snapshot.activities.map((a) => (a.id === activityId ? settledActivity : a));
@@ -683,28 +697,23 @@ export class MapaeClient {
 
   // ---------------- V2: CIBA out-of-band approval, cross-device pairing, 1-time wallet SIWE ----------------
 
-  async getApprovalRequest(
-    requestId: string,
-  ): Promise<ApiResult<{ request: ApprovalRequestSummary; approvalCsrf?: string }>> {
-    const res = await apiJson<{ request: ApprovalRequestSummary; approvalCsrf?: string }>(
-      `/api/v1/approve/${encodeURIComponent(requestId)}`,
-    );
-    if (res.ok && typeof res.data.approvalCsrf === 'string' && res.data.approvalCsrf) {
-      this.approvalCsrfTokens.set(requestId, res.data.approvalCsrf);
-    }
-    return res;
+  /** Read-only owner probe: never mints a workspace or sets cookies. */
+  checkOwnerSession(): Promise<ApiResult<OwnerCheckResponse>> {
+    return apiJson<OwnerCheckResponse>('/api/v1/owner/check', undefined, 4000);
+  }
+
+  getApprovalRequest(requestId: string): Promise<ApiResult<{ request: ApprovalRequestSummary }>> {
+    return apiJson<{ request: ApprovalRequestSummary }>(`/api/v1/approve/${encodeURIComponent(requestId)}`);
   }
 
   async decideApprovalRequest(
     requestId: string,
     payload: ApprovalDecisionPayload,
   ): Promise<ApiResult<ApprovalDecisionResponse>> {
-    const csrf = this.approvalCsrfTokens.get(requestId);
     const res = await apiJson<ApprovalDecisionResponse>(`/api/v1/approve/${encodeURIComponent(requestId)}/decision`, {
       method: 'POST',
-      headers: csrf ? { 'X-Mapae-Approve-Csrf': csrf } : undefined,
       body: JSON.stringify(payload),
-    });
+    }, 15_000);
     if (res.ok && res.data.workspace) this.markLiveFromCookies();
     return res;
   }

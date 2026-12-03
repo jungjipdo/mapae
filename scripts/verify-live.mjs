@@ -420,20 +420,83 @@ async function tool(name, args, path = '/mcp', headers = {}) {
 // 10. 24/7 Cloud AI CIBA: mapae_request (default /mcp) -> owner approves from a separate browser workspace
 //     -> mapae_poll_approval -> mapae_quote -> mapae_pay -> mapae_status -> mapae_close (zero INVALID_PROXY_TOKEN)
 async function verifyCibaFlow() {
+  // (b) Legitimate owner: workspace bootstrapped BEFORE the AI assistant's mapae_request (opened /app first)
+  const owner = await bootstrapOwnerWorkspace();
+  await new Promise((r) => setTimeout(r, 50));
   const req = await tool('mapae_request', { assistantName: 'Claude Code', task: 'verify-live CIBA humidifier', capUsd: 120 });
   assert.match(req.requestId, /^req_[a-f0-9]{32}$/);
   assert.match(req.pollToken, /^mpp_/);
   assert.equal(req.approvalUrl, `${BASE}/approve/${req.requestId}`);
   assert.match(req.disposablePassAddress, /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(req.budgetUsdcMicros, '120000000', 'capUsd must map to exact micro-USDC');
+  assert.equal(req.requesterVerified, false, 'No-Auth /mcp requester must never be marked verified');
 
-  const summaryText = await (await fetch(`${BASE}/api/v1/approve/${req.requestId}`)).text();
+  const summaryRes = await fetch(`${BASE}/api/v1/approve/${req.requestId}`);
+  assert.equal(summaryRes.headers.getSetCookie().length, 0, 'Public approval summary must never set cookies');
+  assert.equal(summaryRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(summaryRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(summaryRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  if (BASE.startsWith('https://')) {
+    assert.equal(summaryRes.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains');
+  }
+  const summaryText = await summaryRes.text();
   assert.ok(!summaryText.includes(req.pollToken), 'Public approval summary leaked pollToken');
-  assert.equal(JSON.parse(summaryText).request.status, 'pending');
+  assert.ok(!summaryText.includes('approvalCsrf'), 'Public approval summary must not mint approval capabilities');
+  const summary = JSON.parse(summaryText).request;
+  assert.equal(summary.status, 'pending');
+  assert.equal(summary.requesterVerified, false);
+  const hspMode = summary.hspMode;
+  assert.ok(hspMode === 'SANDBOX' || hspMode === 'LIVE', `Unexpected hspMode ${hspMode}`);
+
+  // P0-1 regression: cookieless and forged-"CSRF" self-approval attempts MUST be rejected with 401
+  const cookieless = await fetch(`${BASE}/api/v1/approve/${req.requestId}/decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision: 'approve' }),
+  });
+  assert.equal(cookieless.status, 401, 'Cookieless agent self-approval must be 401');
+  assert.equal((await cookieless.json()).error, 'OWNER_CREDENTIAL_REQUIRED');
+  const forged = '0'.repeat(32);
+  const forgedCsrf = await fetch(`${BASE}/api/v1/approve/${req.requestId}/decision`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: `mapae_approve_csrf=${forged}`,
+      'X-Mapae-Approve-Csrf': forged,
+    },
+    body: JSON.stringify({ decision: 'approve' }),
+  });
+  assert.equal(forgedCsrf.status, 401, 'Forged approval CSRF cookie/header must be 401');
+  assert.equal((await forgedCsrf.json()).error, 'OWNER_CREDENTIAL_REQUIRED');
+  assert.equal(forgedCsrf.headers.getSetCookie().length, 0, 'Rejected approval must never mint cookies');
+
+  const anonCheck = await fetch(`${BASE}/api/v1/owner/check`);
+  assert.equal(anonCheck.status, 200);
+  assert.equal(anonCheck.headers.getSetCookie().length, 0, '/api/v1/owner/check must never set cookies');
+  assert.equal((await anonCheck.json()).authenticated, false);
 
   const pending = await tool('mapae_poll_approval', { requestId: req.requestId, pollToken: req.pollToken });
   assert.equal(pending.status, 'pending');
 
-  const owner = await bootstrapOwnerWorkspace();
+  // (a) P0-1 RESIDUAL exploit regression: agent mints a fresh owner workspace AFTER its own request
+  //     (POST /api/v1/owner/session cookie jar) and tries to self-approve → 403, request stays pending
+  const attacker = await bootstrapOwnerWorkspace();
+  const twoStep = await fetch(`${BASE}/api/v1/approve/${req.requestId}/decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: attacker.cookieHeader },
+    body: JSON.stringify({ decision: 'approve' }),
+  });
+  assert.equal(twoStep.status, 403, `2-step owner/session self-approval must be 403, got ${twoStep.status}`);
+  assert.equal((await twoStep.json()).error, 'OWNER_WORKSPACE_MUST_PREEXIST');
+  const stillPending = await (await fetch(`${BASE}/api/v1/approve/${req.requestId}`)).json();
+  assert.equal(stillPending.request.status, 'pending', 'Exploit attempt must leave the request pending');
+
+  const ownerCheck = await (await fetch(`${BASE}/api/v1/owner/check`, { headers: { Cookie: owner.cookieHeader } })).json();
+  assert.equal(ownerCheck.authenticated, true, 'Owner cookie must authenticate /api/v1/owner/check');
+  assert.ok(
+    Date.parse(ownerCheck.createdAt) < Date.parse(stillPending.request.createdAt),
+    'Legitimate owner workspace must pre-exist the request',
+  );
   const decisionRes = await fetch(`${BASE}/api/v1/approve/${req.requestId}/decision`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: owner.cookieHeader },
@@ -461,6 +524,17 @@ async function verifyCibaFlow() {
   const idemKey = `verify_live_${Date.now()}`;
   const receipt = await tool('mapae_pay', { orderId: quote.orderId, proxyToken: approved.proxyToken, idempotencyKey: idemKey });
   assert.equal(receipt.decision, 'settled', `CIBA pay decision ${receipt.decision}: ${receipt.reason}`);
+  if (hspMode === 'SANDBOX') {
+    assert.equal(receipt.onchainAnchored, false, 'SANDBOX receipts must never claim on-chain anchoring');
+    assert.equal(receipt.settlementTxHash, undefined, 'SANDBOX receipts must not carry synthetic tx hashes');
+    assert.equal(receipt.hskAnchorTxHash, undefined, 'SANDBOX receipts must not carry synthetic anchor hashes');
+    assert.ok(!receipt.reason.includes('HSK anchored'), `SANDBOX reason must be honest, got ${receipt.reason}`);
+    const signStep = receipt.hspSteps.find((st) => st.step === 'eip712_sign');
+    assert.ok(
+      signStep.detail.includes(`isolated pass signer ${req.disposablePassAddress.slice(0, 10)}`),
+      `SANDBOX EIP-712 must be signed by the disposable pass, got ${signStep.detail}`,
+    );
+  }
   const idempRetry = await tool('mapae_pay', { orderId: quote.orderId, proxyToken: approved.proxyToken, idempotencyKey: idemKey });
   assert.equal(idempRetry.decision, 'settled');
   assert.equal(idempRetry.receiptId, receipt.receiptId, 'Idempotent retry must return original receiptId');
@@ -472,9 +546,15 @@ async function verifyCibaFlow() {
   assert.equal(status.mapae.spentKrw, 139_000, 'Idempotent retry must not double-deduct spend');
   const closed = await tool('mapae_close', { proxyToken: approved.proxyToken });
   assert.equal(closed.status, 'closed');
-  assert.equal(closed.sweepStatus, 'swept_to_owner');
-  assert.equal(closed.sweptAmountKrw, closed.budgetKrw - closed.spentKrw);
+  assert.equal(closed.authorityStatus, 'sealed_closed');
+  assert.equal(closed.releasedAuthorityKrw, closed.budgetKrw - closed.spentKrw);
+  assert.ok(!('sweepStatus' in closed) && !('sweptAmountKrw' in closed), 'Custodial sweep fields must be gone');
   assert.match(closed.merkleRoot, /^0x[0-9a-f]{64}$/);
+  const closedAgain = await tool('mapae_close', { proxyToken: approved.proxyToken });
+  assert.equal(closedAgain.status, 'closed', 'mapae_close must be idempotent');
+  const postCloseReplay = await tool('mapae_pay', { orderId: quote.orderId, proxyToken: approved.proxyToken, idempotencyKey: idemKey });
+  assert.equal(postCloseReplay.idempotentReplay, true, 'Post-close idempotent retry must return the original receipt');
+  assert.equal(postCloseReplay.receiptId, receipt.receiptId);
   const postCloseQuote = await tool('mapae_quote', { merchantId: 'reviewpulse', sku: 'reviews-top20' });
   const postClosePay = await tool('mapae_pay', { orderId: postCloseQuote.orderId, proxyToken: approved.proxyToken });
   assert.equal(postClosePay.decision, 'blocked_revoked', 'Post-close mapae_pay must be rejected');
@@ -482,7 +562,7 @@ async function verifyCibaFlow() {
 
   const ownerWs = await (await fetch(`${BASE}/api/v1/workspace`, { headers: { Cookie: owner.cookieHeader } })).text();
   assert.ok(!ownerWs.includes(approved.proxyToken), 'Owner workspace snapshot leaked raw proxyToken');
-  console.log(`[10/11] CIBA mapae_request -> /approve -> mapae_poll_approval -> quote -> pay -> status -> close (pass ${req.disposablePassAddress.slice(0, 10)}…, swept ₩${closed.sweptAmountKrw}) -> PASS`);
+  console.log(`[10/11] CIBA mapae_request -> /approve -> mapae_poll_approval -> quote -> pay -> status -> close (pass ${req.disposablePassAddress.slice(0, 10)}…, released authority ₩${closed.releasedAuthorityKrw}) -> PASS`);
 }
 
 // 11. OAuth 2.1 + PKCE S256 + RFC 9728 / 8414 / 7591 on /mcp/oauth (legacy /mcp No-Auth untouched)
@@ -560,6 +640,22 @@ async function verifyOAuthFlow() {
       }).toString(),
     });
 
+  const mcpAudience = await fetch(
+    `${BASE}/oauth/authorize?${new URLSearchParams({
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: redirectUri,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      state: 'verify-live',
+      resource: `${BASE}/mcp`,
+      scope: 'mapae:payments',
+    })}`,
+    { redirect: 'manual', headers: { Cookie: owner.cookieHeader } },
+  );
+  assert.equal(mcpAudience.status, 302);
+  assert.ok(mcpAudience.headers.get('location').includes('error=invalid_target'), 'resource=/mcp must be rejected');
+
   const badCode = await authorizeOnce();
   assert.equal((await tokenReq(badCode, randomBytes(48).toString('base64url'))).status, 400, 'Wrong PKCE verifier must be rejected');
 
@@ -569,12 +665,14 @@ async function verifyOAuthFlow() {
   const tokens = await tokenRes.json();
   assert.match(tokens.access_token, /^mpo_/);
   assert.match(tokens.refresh_token, /^mpr_/);
+  assert.equal(tokens.expires_in, 3600, 'Access tokens must expire after 1 hour');
 
   const bearer = { Authorization: `Bearer ${tokens.access_token}` };
   const list = await mcpHttp('/mcp/oauth', { jsonrpc: '2.0', id: rpcId++, method: 'tools/list' }, bearer);
   assert.equal(list.status, 200);
   assert.equal(list.json.result.tools.length, 6);
   const boundReq = await tool('mapae_request', { task: 'verify-live OAuth-bound mission', capUsd: 10 }, '/mcp/oauth', bearer);
+  assert.equal(boundReq.requesterVerified, true, 'OAuth-authenticated requester must be marked verified');
   const ownerWs = await (await fetch(`${BASE}/api/v1/workspace`, { headers: { Cookie: owner.cookieHeader } })).json();
   assert.ok(ownerWs.workspace.mandates.some((m) => m.id === boundReq.mandateId), 'OAuth bearer did not bind the owner workspace');
 
