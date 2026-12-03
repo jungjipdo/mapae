@@ -596,6 +596,8 @@ export function createAppWithEngine(
   });
 
   // Remote Streamable HTTP MCP Endpoint (405 for SSE GET per MCP 2025-03-26; JSON discovery for non-SSE GET; POST JSON-RPC 2.0 single & batch)
+  app.delete('/mcp', () => new Response(null, { status: 204 }));
+
   app.get('/mcp', (c) => {
     const accept = c.req.header('Accept') ?? '';
     if (accept.includes('text/event-stream')) {
@@ -690,6 +692,11 @@ export function createAppWithEngine(
 
   app.get('/.well-known/ai-plugin.json', (c) => {
     return c.json(buildAiPluginJson(resolveOrigin(c.req.url)));
+  });
+
+  // Cloud MCP OAuth discovery (RFC 9728 / 8414) must receive 404 JSON — never SPA HTML 200
+  app.all('/.well-known/*', (c) => {
+    return c.json({ error: 'not_found' }, 404);
   });
 
   // Merchant A: ReviewPulse HTTP 402 Paid Data API (strict SKU binding + same-mandate idempotent retry recovery)
@@ -970,7 +977,7 @@ export default {
       url.pathname === '/mcp' ||
       url.pathname.startsWith('/merchants/') ||
       url.pathname.startsWith('/plugin/') ||
-      url.pathname === '/.well-known/ai-plugin.json';
+      url.pathname.startsWith('/.well-known/');
 
     if (isDynamicRoute && env.MAPAE_SIGNER) {
       const doName = `${modeTag}:${netTag}:${workspaceId}`;

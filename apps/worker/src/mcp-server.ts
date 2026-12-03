@@ -11,8 +11,16 @@ export interface JsonRpcRequest {
 export const MAPAE_MCP_TOOLS = [
   {
     name: 'mapae_request',
+    title: 'Request Scoped Payment Pass',
     description:
       'Request a task-scoped Mapae payment mandate from the user phone PWA. Never ask the user for credit card numbers or wallet private keys.',
+    annotations: {
+      title: 'Request Scoped Payment Pass',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -29,7 +37,15 @@ export const MAPAE_MCP_TOOLS = [
   },
   {
     name: 'mapae_quote',
+    title: 'Fetch Merchant HSP Quote',
     description: 'Fetch authoritative HSP order terms from a merchant and lock the price snapshot.',
+    annotations: {
+      title: 'Fetch Merchant HSP Quote',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -44,8 +60,16 @@ export const MAPAE_MCP_TOOLS = [
   },
   {
     name: 'mapae_pay',
+    title: 'Execute 7-Step HSP Payment',
     description:
       'Execute the 7-step HSP payment through the isolated Mapae Signer proxy using only the scoped proxy token (mpt_...). Authoritative price is fetched by the gateway, never from agent text.',
+    annotations: {
+      title: 'Execute 7-Step HSP Payment',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,7 +85,15 @@ export const MAPAE_MCP_TOOLS = [
   },
   {
     name: 'mapae_status',
+    title: 'Check Pass Allowance & Receipts',
     description: 'Inspect remaining Mapae allowance, folded micro-API spend, and settlement receipts.',
+    annotations: {
+      title: 'Check Pass Allowance & Receipts',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -72,7 +104,15 @@ export const MAPAE_MCP_TOOLS = [
   },
   {
     name: 'mapae_close',
+    title: 'Close Pass & Anchor Merkle Root',
     description: 'Seal remaining allowance when the mission finishes and anchor receipt Merkle root on HSK Chain.',
+    annotations: {
+      title: 'Close Pass & Anchor Merkle Root',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
