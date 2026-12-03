@@ -21,7 +21,9 @@ import { privateKeyToAccount } from '../apps/worker/node_modules/viem/_esm/accou
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const ENV_PATH = path.join(ROOT_DIR, '.env');
-const PROOF_PATH = path.join(ROOT_DIR, 'docs/evidence/live-hsp-qa-proof.json');
+const PROOF_PATH = process.env.HSP_PROOF_OUT
+  ? path.resolve(ROOT_DIR, process.env.HSP_PROOF_OUT)
+  : path.join(ROOT_DIR, 'docs/evidence/live-hsp-qa-proof.json');
 
 const DEFAULT_MCP_URL = 'https://mcp-qa.hashkeymerchant.com/';
 const DEFAULT_FLOW_FALLBACK_URL = 'https://merchant-qa.hashkeymerchant.com/api/v1/payment/flow';

@@ -112,3 +112,37 @@ export function computeMerkleRoot(leafInputs: string[]): Hex {
   }
   return layer[0];
 }
+
+/** Constant-time string comparison (length leak only). */
+export function timingSafeEqualStr(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/** Web Crypto SHA-256 → lowercase hex. Used for every bearer/poll/proxy token index (never store raw secrets as keys). */
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Web Crypto SHA-256 → base64url without padding (RFC 7636 PKCE S256). */
+export async function sha256Base64Url(input: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)));
+  let bin = '';
+  for (const b of digest) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Derive a disposable 1-time Pass Vault address for a mandate.
+ * The private key = keccak256(vaultSecret ‖ salt) is computed transiently inside the Signer DO and
+ * immediately discarded — only the public address leaves this function.
+ */
+export function deriveDisposablePassAddress(vaultSecret: string, salt: string): Address {
+  const pk = keccak256(toHex(`mapae-disposable-pass:v1:${vaultSecret}:${salt}`));
+  return privateKeyToAccount(pk).address;
+}

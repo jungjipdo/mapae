@@ -93,6 +93,55 @@ class CdpClient {
   }
 }
 
+/** Plain cookieless JSON-RPC MCP call from the "AI assistant" side (never shares the browser's cookies). */
+let rpcId = 1000;
+async function mcp(name, args) {
+  const res = await fetch(`${BASE_URL}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const text = await res.text();
+  const jsonText = (res.headers.get('content-type') || '').includes('text/event-stream')
+    ? text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).pop()
+    : text;
+  const rpc = JSON.parse(jsonText);
+  if (rpc.error) {
+    const err = new Error(`MCP ${name} error: ${rpc.error.message}`);
+    err.rpcError = rpc.error;
+    throw err;
+  }
+  return rpc.result?.structuredContent;
+}
+
+/** Opens a brand-new, cookie-isolated BrowserContext (fresh incognito-like profile) inside the same Chrome. */
+async function openIsolatedContext(port, label) {
+  const version = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json());
+  const browser = new CdpClient(version.webSocketDebuggerUrl);
+  const { browserContextId } = await browser.send('Target.createBrowserContext', { disposeOnDetach: false });
+  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId });
+  const page = new CdpClient(`ws://127.0.0.1:${port}/devtools/page/${targetId}`);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  return {
+    label,
+    page,
+    async dispose() {
+      page.close();
+      try {
+        await browser.send('Target.disposeBrowserContext', { browserContextId });
+      } catch {}
+      browser.close();
+    },
+  };
+}
+
+function assertNoErrors(client, label) {
+  assert.equal(client.pageErrors.length, 0, `[${label}] Uncaught page errors: ${client.pageErrors.join('; ')}`);
+  assert.equal(client.consoleErrors.length, 0, `[${label}] Console errors: ${client.consoleErrors.join('; ')}`);
+}
+
 async function run() {
   console.log(`\n=== Mapae Real Interactive Browser E2E (${BASE_URL}) ===`);
 
@@ -188,7 +237,7 @@ async function run() {
     }
     await cdp.eval(`Array.from(document.querySelectorAll('#how-it-works button')).find(b => b.innerText.includes('Test one-tap freeze')).click()`);
     await cdp.waitFor(`document.querySelector('#how-it-works').innerText.includes('Frozen') && document.querySelector('#how-it-works').innerText.includes('Restore active pass')`, 'StoryDeck freeze active');
-    console.log(`[1/10] Landing + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 slides -> PASS`);
+    console.log(`[1/14] Landing + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 slides -> PASS`);
 
     // 2. Open Console & verify document.title is per-view ('Overview — Mapae'), never clobbered by I18nProvider!
     await cdp.eval(`Array.from(document.querySelectorAll('header button')).find(b => b.innerText.includes('Open Console')).click()`);
@@ -196,7 +245,7 @@ async function run() {
     const overviewTitle = await cdp.eval(`document.title`);
     assert.ok(overviewTitle.startsWith('Overview'), `Expected per-view title starting with Overview, got: ${overviewTitle}`);
     await sleep(500);
-    console.log(`[2/10] Console Overview + Per-View Title ("${overviewTitle}") + Isolated Session Bootstrap -> PASS`);
+    console.log(`[2/14] Console Overview + Per-View Title ("${overviewTitle}") + Isolated Session Bootstrap -> PASS`);
 
     // 3. Assistants & MCP: Configure drawer (all 4 tabs + isolated ?ws= URL) -> Run request -> Approve -> One-Time Token Handoff + Live Payment + 5s Poll Stability + Reload Persistence!
     await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Assistants')).click()`);
@@ -263,7 +312,7 @@ async function run() {
 
     await cdp.send('Page.reload');
     await cdp.waitFor(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`, 'Reload persistence of approved mandate');
-    console.log('[3/10] Configure (4 tabs + ?ws=) -> Run request -> 1-Tap Approve -> One-Time mpt_ Live Pay -> 5s Poll + Reload -> PASS');
+    console.log('[3/14] Configure (4 tabs + ?ws=) -> Run request -> 1-Tap Approve -> One-Time mpt_ Live Pay -> 5s Poll + Reload -> PASS');
 
     // 4. Mandates: New Mandate dialog + 5s poll input-preservation check + toastCreated
     await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('New mandate')).click()`);
@@ -286,7 +335,7 @@ async function run() {
     await cdp.eval(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     await cdp.waitFor(`document.querySelector('section[aria-labelledby="approval-queue"]')?.innerText.includes('Browser E2E Audit Pass')`, 'New mandate created');
     await cdp.waitFor(`document.querySelector('[role="status"]')?.innerText.includes('Mandate created')`, 'Mandate created toast');
-    console.log('[4/10] New Mandate Dialog (input preserved across 4s poll) + Toast -> PASS');
+    console.log('[4/14] New Mandate Dialog (input preserved across 4s poll) + Toast -> PASS');
 
     // 5. Activity: Held filter -> Drawer 7-step trace -> Approve drift real EIP-712 settlement -> Reload Persistence
     await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Activity')).click()`);
@@ -306,7 +355,7 @@ async function run() {
 
     await cdp.send('Page.reload');
     await cdp.waitFor(`document.body.innerText.includes('Dedicated Trace Add-on (Burst)') && !document.body.innerText.includes('Held · Drift')`, 'Reload persistence of drift settlement');
-    console.log('[5/10] Activity Held Filter + 7-Step Drawer + Real EIP-712 Drift Settlement + Reload -> PASS');
+    console.log('[5/14] Activity Held Filter + 7-Step Drawer + Real EIP-712 Drift Settlement + Reload -> PASS');
 
     // 6. Wallets & Rails: Connect + Top-up ($2,150 -> $2,300) + Rail Standby Toggle + Reload Persistence
     await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Wallets')).click()`);
@@ -343,7 +392,7 @@ async function run() {
     await cdp.waitFor(`document.body.innerText.includes('$2,300.00')`, 'Reload persistence of wallet balance');
     const railStillStandby = await cdp.eval(`Array.from(document.querySelectorAll('button[role="switch"]')).find(b => (b.getAttribute('aria-label') || '').includes('Chainlink CCIP')).getAttribute('aria-checked') === 'false'`);
     assert.equal(railStillStandby, true, 'Standby rail did not persist');
-    console.log('[6/10] Wallets Connect + Top-Up ($2,300) + Rail Toggle + Hard Reload Persistence -> PASS');
+    console.log('[6/14] Wallets Connect + Top-Up ($2,300) + Rail Toggle + Hard Reload Persistence -> PASS');
 
     // 7. Second independent browser profile isolation proof (Visitor B gets own workspace; never sees Visitor A's $2,300 wallet or Standby CCIP!)
     const userDataDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'mapae-e2e-chrome-b-'));
@@ -393,7 +442,7 @@ async function run() {
       assert.equal(visitorBIsolated.hasLeaked2300, false, 'Visitor A $2,300.00 mutation leaked into Visitor B!');
       assert.equal(visitorBIsolated.ccipActive, true, 'Visitor A Standby rail leaked into Visitor B!');
       cdpB.close();
-      console.log('[7/10] Multi-Browser Visitor Isolation (Visitor B pristine $2,150 & Active CCIP) -> PASS');
+      console.log('[7/14] Multi-Browser Visitor Isolation (Visitor B pristine $2,150 & Active CCIP) -> PASS');
     } finally {
       chromeB.kill('SIGTERM');
       await sleep(300);
@@ -419,7 +468,7 @@ async function run() {
       const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
       return childRow && childRow.innerText.includes('Revoked') && childRow.innerText.includes('Sepolia · Mirrored');
     })()`, 'CCIP Revoke cascaded to mp_94a2');
-    console.log('[8/10] Mandates mp_94a1 2-Step CCIP Revoke -> Cascaded to Manus Cue (mp_94a2) -> PASS');
+    console.log('[8/14] Mandates mp_94a1 2-Step CCIP Revoke -> Cascaded to Manus Cue (mp_94a2) -> PASS');
 
     // 9. Cmd+K Keyboard Execution (type 'humid' + Enter -> Live Mission) + 2-Step Reset Confirmation
     await cdp.eval(`document.querySelector('aside button[title="⌘K"]').click()`);
@@ -441,9 +490,173 @@ async function run() {
     await cdp.waitFor(`document.querySelector('dialog[open]')?.innerText.includes('Confirm reset')`, 'Reset 2-step confirmation prompt');
     await cdp.eval(`Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.innerText.includes('Confirm reset')).click()`);
     await cdp.waitFor(`document.body.innerText.includes('Held · Drift')`, 'Workspace reset restored held drift');
-    console.log('[9/10] Cmd+K Keyboard Enter (Live Mission) + 2-Step Reset Confirmation -> PASS');
+    console.log('[9/14] Cmd+K Keyboard Enter (Live Mission) + 2-Step Reset Confirmation -> PASS');
 
-    // 10. Mobile 400px PWA + Service Worker + Zero Console/Page Errors
+    // 10. (a) Live Verified Proof Inspector modal (DC-0 correlated proof) opens & closes cleanly
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app` });
+    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="sandbox-proof-strip"]')`, 'Sandbox strip in Console');
+    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="sandbox-proof-strip"] button')).find(b => b.innerText.includes('Inspect Live Verified Proof')).click()`);
+    await cdp.waitFor(`(() => {
+      const d = document.querySelector('dialog[open][data-testid="live-proof-dialog"]');
+      if (!d) return false;
+      const txt = d.innerText;
+      return txt.includes('0x70ea28b9') && txt.includes('3315c4c9-2677') && txt.includes('OrderAlreadyConsumed')
+        && txt.includes('100,021') && txt.includes('node scripts/verify-proofs.mjs');
+    })()`, 'Live proof dialog content');
+    const proofLinks = await cdp.eval(`Array.from(document.querySelectorAll('dialog[open][data-testid="live-proof-dialog"] a')).map(a => a.href)`);
+    assert.ok(proofLinks.some((h) => h.startsWith('https://hsk.blockscout.com/tx/0x7603eb46')), 'Missing consume() Blockscout link');
+    assert.ok(proofLinks.some((h) => h.includes('merchant-qa.hashkeymerchant.com/api/v1/payment/flow/3315c4c9')), 'Missing HSP QA flow link');
+    const proofShot = await cdp.shot('live-proof-inspector');
+    await cdp.eval(`document.querySelector('dialog[open][data-testid="live-proof-dialog"] button[aria-label="Close"]').click()`);
+    await cdp.waitFor(`!document.querySelector('dialog[open]')`, 'Live proof dialog closed');
+    console.log(`[10/14] Live Verified Proof Inspector (mandateId 0x70ea28b9, flowId 3315c4c9-2677, OrderAlreadyConsumed -> ${proofShot}) -> PASS`);
+
+    // 11. (b) Cross-browser CIBA: agent mapae_request -> owner 1-tap approve in Chrome -> agent poll/quote/pay/idempotent retry/close
+    const cibaReq = await mcp('mapae_request', { assistantName: 'Claude Duet', task: 'Browser E2E CIBA scoped pass', capUsd: 150 });
+    assert.ok(cibaReq.approvalUrl?.includes('/approve/req_'), `Expected approvalUrl, got ${JSON.stringify(cibaReq)}`);
+    assert.match(cibaReq.disposablePassAddress, /^0x[0-9a-fA-F]{40}$/);
+    assert.match(cibaReq.pollToken, /^mpp_/);
+    const pendingPoll = await mcp('mapae_poll_approval', { requestId: cibaReq.requestId, pollToken: cibaReq.pollToken });
+    assert.equal(pendingPoll.status, 'pending');
+
+    const approvePath = new URL(cibaReq.approvalUrl).pathname;
+    await cdp.send('Page.navigate', { url: `${BASE_URL}${approvePath}` });
+    await cdp.waitFor(`document.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]') && document.querySelector('[data-testid="approve-issue"]')`, 'Approve page desktop pass address');
+    const approveDesktopShot = await cdp.shot('approve-pass-desktop-1440');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(400);
+    const approveMobile = await cdp.eval(`(() => {
+      const el = document.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]');
+      const r = el.getBoundingClientRect();
+      return { overflow: document.documentElement.scrollWidth > 390, scrollWidth: document.documentElement.scrollWidth, visible: r.width > 0 && r.right <= 390 + 1 };
+    })()`);
+    assert.equal(approveMobile.overflow, false, `Approve page 390px overflow: ${approveMobile.scrollWidth}`);
+    assert.equal(approveMobile.visible, true, 'Pass address not visible within 390px viewport');
+    const approveMobileShot = await cdp.shot('approve-pass-mobile-390');
+    await cdp.eval(`document.querySelector('[data-testid="approve-issue"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="approve-active"]') && document.querySelector('[data-testid="approve-active"]').innerText.includes('Pass active')`, 'Pass active confirmation');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+
+    const approvedPoll = await mcp('mapae_poll_approval', { requestId: cibaReq.requestId, pollToken: cibaReq.pollToken });
+    assert.equal(approvedPoll.status, 'approved');
+    assert.match(approvedPoll.proxyToken, /^mpt_/);
+    assert.equal(approvedPoll.disposablePassAddress, cibaReq.disposablePassAddress);
+    const cibaToken = approvedPoll.proxyToken;
+
+    const cibaQuote = await mcp('mapae_quote', { merchantId: 'homecraft', sku: 'hc-mist-400', proxyToken: cibaToken });
+    const idemKey = `idem_browser_e2e_${Date.now()}`;
+    const pay1 = await mcp('mapae_pay', { orderId: cibaQuote.orderId, proxyToken: cibaToken, idempotencyKey: idemKey });
+    assert.ok(['settled', 'auto_settled'].includes(pay1.decision), `Expected settled pay, got ${pay1.decision}: ${pay1.reason ?? ''}`);
+    const pay2 = await mcp('mapae_pay', { orderId: cibaQuote.orderId, proxyToken: cibaToken, idempotencyKey: idemKey });
+    assert.equal(pay2.idempotentReplay, true, 'Idempotent retry did not replay');
+    assert.equal(pay2.receiptId, pay1.receiptId, 'Idempotent retry returned a different receipt');
+    const cibaStatus = await mcp('mapae_status', { proxyToken: cibaToken });
+    const expectedSpent = pay1.amountKrw ?? cibaQuote.amountKrw;
+    assert.equal(cibaStatus.mapae.spentKrw, expectedSpent, `Double charge detected: spent ${cibaStatus.mapae.spentKrw} != ${expectedSpent}`);
+
+    const cibaClosed = await mcp('mapae_close', { proxyToken: cibaToken });
+    assert.equal(cibaClosed.status, 'closed');
+    const postCloseQuote = await mcp('mapae_quote', { merchantId: 'reviewpulse', sku: 'reviews-top20' });
+    let postCloseRejected = false;
+    try {
+      const postClosePay = await mcp('mapae_pay', { orderId: postCloseQuote.orderId, proxyToken: cibaToken });
+      postCloseRejected = String(postClosePay.decision).startsWith('blocked');
+    } catch {
+      postCloseRejected = true;
+    }
+    assert.equal(postCloseRejected, true, 'Post-close mapae_pay was not rejected');
+
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app/wallets` });
+    await cdp.waitFor(`(() => {
+      const sec = document.querySelector('[data-testid="scoped-passes"]');
+      if (!sec) return false;
+      const row = Array.from(sec.querySelectorAll('li')).find(li => li.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]'));
+      return row && row.innerText.includes('Authority sealed');
+    })()`, 'Closed pass shows authority sealed in Wallets');
+    console.log(`[11/14] CIBA: mapae_request -> Chrome 1-tap approve (1440 ${approveDesktopShot} + 390 ${approveMobileShot}) -> poll mpt_ -> pay -> idempotent replay (0 double charge) -> close -> post-close pay rejected -> PASS`);
+
+    // 12. (c) Cross-device pairing: Context A generates QR -> brand-new Context B claims -> same workspaceId; re-claim 410
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app/connections` });
+    await cdp.waitFor(`document.querySelector('[data-testid="cross-device-sync"]') && document.querySelector('[data-workspace-id]')`, 'Connections sync card + workspace id');
+    const workspaceA = await cdp.eval(`document.querySelector('[data-workspace-id]').getAttribute('data-workspace-id')`);
+    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="cross-device-sync"] button')).find(b => b.innerText.includes('Generate Mobile Pair QR')).click()`);
+    await cdp.waitFor(`document.querySelector('[data-pair-url]') && document.querySelector('[data-testid="pair-qr-panel"] img')?.getAttribute('src')?.startsWith('data:image/png')`, 'Pair QR rendered');
+    const pairUrl = await cdp.eval(`document.querySelector('[data-pair-url]').getAttribute('data-pair-url')`);
+    const pairPath = new URL(pairUrl).pathname;
+    assert.match(pairPath, /^\/pair\/pair_/, `Unexpected pairing URL ${pairUrl}`);
+    const pairCode = pairPath.split('/').pop();
+
+    const ctxB = await openIsolatedContext(port, 'B');
+    try {
+      await ctxB.page.send('Page.navigate', { url: `${BASE_URL}${pairPath}` });
+      await ctxB.page.waitFor(`location.pathname === '/app' && document.querySelector('[data-workspace-id]')?.getAttribute('data-workspace-id') === ${JSON.stringify(workspaceA)}`, 'Context B paired into workspace A', 25_000);
+      assertNoErrors(ctxB.page, 'Context B');
+    } finally {
+      await ctxB.dispose();
+    }
+    const reclaim = await fetch(`${BASE_URL}/api/v1/pair/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: pairCode }),
+    });
+    assert.equal(reclaim.status, 410, `Re-claiming a used pairing code must be 410, got ${reclaim.status}`);
+    console.log(`[12/14] Cross-Device Pairing: A QR -> clean Context B lands on /app with same workspace (${workspaceA}) + re-claim 410 -> PASS`);
+
+    // 13. (d) Unpaired drift 401 recovery UI in clean Context C (then recover inline with a 1-time pairing code)
+    const driftReq = await mcp('mapae_request', { assistantName: 'Codex', task: 'Browser E2E drift checkpoint', capUsd: 300 });
+    const driftDecision = await cdp.eval(`(async () => {
+      const r = await fetch('/api/v1/approve/${driftReq.requestId}/decision', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve' }),
+      });
+      return r.status;
+    })()`);
+    assert.equal(driftDecision, 200, 'Owner approval for drift pass failed');
+    const driftPoll = await mcp('mapae_poll_approval', { requestId: driftReq.requestId, pollToken: driftReq.pollToken });
+    const driftToken = driftPoll.proxyToken;
+    assert.match(driftToken, /^mpt_/);
+    const driftQuote = await mcp('mapae_quote', { merchantId: 'homecraft', sku: 'hc-mist-400-surge', proxyToken: driftToken });
+    const held = await mcp('mapae_pay', { orderId: driftQuote.orderId, proxyToken: driftToken });
+    assert.equal(held.decision, 'held_price_drift', `Expected held_price_drift, got ${held.decision}`);
+    assert.ok(held.driftApprovalUrl?.includes('/approve/drift/drift_'), 'Missing driftApprovalUrl');
+
+    const ctxC = await openIsolatedContext(port, 'C');
+    try {
+      await ctxC.page.send('Page.navigate', { url: `${BASE_URL}${new URL(held.driftApprovalUrl).pathname}` });
+      await ctxC.page.waitFor(`document.querySelector('[data-testid="drift-approve"]') && document.querySelector('[data-testid="drift-price"]')?.innerText.includes('%')`, 'Drift approval page');
+      await ctxC.page.eval(`document.querySelector('[data-testid="drift-approve"]').click()`);
+      await ctxC.page.waitFor(`(() => {
+        const n = document.querySelector('[data-testid="drift-unpaired-notice"]');
+        return n && n.innerText.includes('Pair this device') && document.querySelector('#drift-pair-code')
+          && Array.from(n.querySelectorAll('button')).some(b => b.innerText.includes('SIWE'));
+      })()`, 'Unpaired 401 security notice with inline recovery');
+      const unpairedShot = await ctxC.page.shot('drift-unpaired-401-notice');
+      assertNoErrors(ctxC.page, 'Context C (unpaired 401)');
+
+      // Inline recovery (a): paste a fresh 1-time pairing code from owner Context A, then approve & settle
+      const recoveryCode = await cdp.eval(`(async () => {
+        const r = await fetch('/api/v1/pair/create', { method: 'POST', credentials: 'same-origin' });
+        return (await r.json()).code;
+      })()`);
+      assert.match(recoveryCode, /^pair_/);
+      await ctxC.page.eval(`(() => {
+        const inp = document.querySelector('#drift-pair-code');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, ${JSON.stringify(recoveryCode)});
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(120);
+      await ctxC.page.eval(`document.querySelector('[data-testid="drift-unpaired-notice"] button[type="submit"]').click()`);
+      await ctxC.page.waitFor(`document.querySelector('[data-testid="drift-settled"]')`, 'Drift settled after inline pairing', 25_000);
+      assertNoErrors(ctxC.page, 'Context C (recovered)');
+      const driftAfter = await mcp('mapae_poll_approval', { requestId: held.driftRequestId, pollToken: held.driftPollToken });
+      assert.equal(driftAfter.status, 'approved');
+      console.log(`[13/14] Unpaired Drift 401 -> inline security notice (${unpairedShot}) -> 1-time pairing code recovery -> settled -> PASS`);
+    } finally {
+      await ctxC.dispose();
+    }
+
+    // 14. Mobile 400px PWA + Service Worker + Zero Console/Page Errors
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 400,
       height: 844,
@@ -466,7 +679,7 @@ async function run() {
     assert.ok(mobileAudit.swCount >= 1, 'Expected Service Worker (/sw.js) registered on HTTPS');
     assert.equal(cdp.pageErrors.length, 0, `Uncaught page errors: ${cdp.pageErrors.join('; ')}`);
     assert.equal(cdp.consoleErrors.length, 0, `Console errors: ${cdp.consoleErrors.join('; ')}`);
-    console.log(`[10/10] Mobile 400px PWA (overflow=false, sw=${mobileAudit.swScripts[0]}) + 0 console/page errors -> PASS\n`);
+    console.log(`[14/14] Mobile 400px PWA (overflow=false, sw=${mobileAudit.swScripts[0]}) + 0 console/page errors -> PASS\n`);
 
     cdp.close();
   } finally {

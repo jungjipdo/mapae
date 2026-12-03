@@ -1,6 +1,10 @@
 import type {
   ActivityRecord,
+  ApprovalRequestSummary,
+  DriftRequestSummary,
   MandateItem,
+  PublicPassView,
+  SiweNonceResponse,
   WorkspaceSnapshot,
 } from '../domain/types';
 import {
@@ -29,11 +33,94 @@ export interface IssuedProxyTokenHandoff {
   proxyToken: string;
 }
 
+/**
+ * Non-throwing HTTP result for V2 approval / pairing surfaces.
+ * Pages branch on `status` (401 unpaired, 404 unknown, 409 already decided, 410 expired) instead of catching.
+ */
+export type ApiResult<T> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; status: number; error: string };
+
+export interface ApprovalDecisionPayload {
+  decision: 'approve' | 'reject';
+  capUsd?: number;
+  budgetKrw?: number;
+  ttlHours?: number;
+  hskIssueTxHash?: string;
+  ownerWalletAddress?: string;
+}
+
+export interface ApprovalDecisionResponse {
+  ok: boolean;
+  request: ApprovalRequestSummary;
+  mapae?: PublicPassView;
+  workspace?: WorkspaceSnapshot;
+}
+
+export interface DriftDecisionResponse {
+  ok: boolean;
+  drift: DriftRequestSummary;
+  driftApprovalId?: string;
+  receipt?: { receiptId?: string; decision?: string; amountKrw?: number };
+  workspace?: WorkspaceSnapshot;
+}
+
+export interface PairingCreateResponse {
+  code: string;
+  pairUrl: string;
+  expiresAt: string;
+}
+
+export interface PairingClaimResponse {
+  ok: boolean;
+  workspaceId: string;
+  workspace?: WorkspaceSnapshot;
+}
+
+export interface SiweVerifyPayload {
+  address: string;
+  message: string;
+  signature: string;
+  nonce: string;
+}
+
+export interface SiweVerifyResponse {
+  ok: boolean;
+  workspaceId: string;
+  address: string;
+  created: boolean;
+  workspace?: WorkspaceSnapshot;
+}
+
+async function apiJson<T>(url: string, init?: RequestInit, timeoutMs = 8000): Promise<ApiResult<T>> {
+  try {
+    const res = await fetch(`${API_BASE}${url}`, {
+      ...init,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: body?.error ?? res.statusText ?? `HTTP_${res.status}` };
+    }
+    if (body === null) return { ok: false, status: res.status, error: 'INVALID_JSON' };
+    return { ok: true, status: res.status, data: body };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : 'NETWORK_ERROR' };
+  }
+}
+
 export class MapaeClient {
   private ownerSession: string | null = null;
   private workerLive = false;
   private hasConnectedWorker = false;
   private readonly issuedTokens = new Map<string, IssuedProxyTokenHandoff>();
+  private readonly approvalCsrfTokens = new Map<string, string>();
 
   private mustFailClosed(): boolean {
     return (
@@ -592,6 +679,83 @@ export class MapaeClient {
     if (!res.ok) throw new Error(`Workspace reset failed (${res.status})`);
     const data = (await res.json()) as { workspace?: WorkspaceSnapshot };
     return data.workspace ?? snapshot;
+  }
+
+  // ---------------- V2: CIBA out-of-band approval, cross-device pairing, 1-time wallet SIWE ----------------
+
+  async getApprovalRequest(
+    requestId: string,
+  ): Promise<ApiResult<{ request: ApprovalRequestSummary; approvalCsrf?: string }>> {
+    const res = await apiJson<{ request: ApprovalRequestSummary; approvalCsrf?: string }>(
+      `/api/v1/approve/${encodeURIComponent(requestId)}`,
+    );
+    if (res.ok && typeof res.data.approvalCsrf === 'string' && res.data.approvalCsrf) {
+      this.approvalCsrfTokens.set(requestId, res.data.approvalCsrf);
+    }
+    return res;
+  }
+
+  async decideApprovalRequest(
+    requestId: string,
+    payload: ApprovalDecisionPayload,
+  ): Promise<ApiResult<ApprovalDecisionResponse>> {
+    const csrf = this.approvalCsrfTokens.get(requestId);
+    const res = await apiJson<ApprovalDecisionResponse>(`/api/v1/approve/${encodeURIComponent(requestId)}/decision`, {
+      method: 'POST',
+      headers: csrf ? { 'X-Mapae-Approve-Csrf': csrf } : undefined,
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data.workspace) this.markLiveFromCookies();
+    return res;
+  }
+
+  getDriftRequest(driftId: string): Promise<ApiResult<{ drift: DriftRequestSummary }>> {
+    return apiJson(`/api/v1/approve/drift/${encodeURIComponent(driftId)}`);
+  }
+
+  decideDriftRequest(driftId: string, decision: 'approve' | 'reject'): Promise<ApiResult<DriftDecisionResponse>> {
+    return apiJson(`/api/v1/approve/drift/${encodeURIComponent(driftId)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }, 15_000);
+  }
+
+  async createPairingCode(): Promise<ApiResult<PairingCreateResponse>> {
+    let res = await apiJson<PairingCreateResponse>('/api/v1/pair/create', { method: 'POST' });
+    if (!res.ok && res.status === 401) {
+      // Self-heal once: ensure this browser holds its HttpOnly owner cookie, then retry
+      await this.probeWorker();
+      res = await apiJson<PairingCreateResponse>('/api/v1/pair/create', { method: 'POST' });
+    }
+    return res;
+  }
+
+  async claimPairingCode(code: string): Promise<ApiResult<PairingClaimResponse>> {
+    const res = await apiJson<PairingClaimResponse>('/api/v1/pair/claim', {
+      method: 'POST',
+      body: JSON.stringify({ code: code.trim() }),
+    });
+    if (res.ok) this.markLiveFromCookies();
+    return res;
+  }
+
+  requestSiweNonce(): Promise<ApiResult<SiweNonceResponse>> {
+    return apiJson('/api/v1/auth/wallet-siwe/nonce', { method: 'POST' });
+  }
+
+  async verifySiwe(payload: SiweVerifyPayload): Promise<ApiResult<SiweVerifyResponse>> {
+    const res = await apiJson<SiweVerifyResponse>('/api/v1/auth/wallet-siwe/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) this.markLiveFromCookies();
+    return res;
+  }
+
+  /** New HttpOnly owner cookies were issued: drop any cached owner session so the next mutation re-derives it. */
+  private markLiveFromCookies(): void {
+    this.ownerSession = null;
+    this.hasConnectedWorker = true;
   }
 
   exportActivitiesCsv(activities: ActivityRecord[]): void {

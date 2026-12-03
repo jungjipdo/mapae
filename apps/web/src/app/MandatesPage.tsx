@@ -11,6 +11,8 @@ import {
 } from '../i18n';
 import { AssistantLogo, mandateStatusIcon, mandateStatusTone, MandateCard, StatusChip, TokenBadge } from '../ui';
 import type { SnapshotMutation } from './AppShell';
+import { hskTxUrl } from '../data/liveProof';
+import { CopyButton, passSealState, PassStatusChip, releasedCapUsd } from './passKit';
 
 interface MandatesPageProps {
   snapshot: WorkspaceSnapshot;
@@ -50,6 +52,68 @@ function organize(items: MandateItem[]): Array<{ mandate: MandateItem; depth: nu
   return rows;
 }
 
+/** V2 non-custodial pass view: isolated pass address, owner anchor, and honest authority-seal status. */
+function PassAuthorityDetails({ mandate }: { mandate: MandateItem }) {
+  const { t } = useI18n();
+  const state = passSealState(mandate);
+  const sealed = state === 'sealed' || state === 'revoked';
+  const hasV2 = Boolean(mandate.disposablePassAddress || mandate.hskIssueTxHash || mandate.ownerWalletAddress || sealed);
+  if (!hasV2) return null;
+  return (
+    <div className="min-w-0 rounded-[12px] border border-line bg-card p-3.5" data-testid="pass-authority-details">
+      <div className="flex flex-wrap items-center gap-2">
+        <PassStatusChip mandate={mandate} />
+        {sealed && (
+          <span className="tnum text-[13px] font-medium text-ink-2" data-authority-sealed="true">
+            {t.v2.mandate.sealed(formatUsd(releasedCapUsd(mandate)))}
+          </span>
+        )}
+      </div>
+      <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+        {mandate.disposablePassAddress && (
+          <div className="min-w-0 sm:col-span-2">
+            <dt className="text-[13px] text-muted">{t.v2.mandate.passAddress}</dt>
+            <dd className="mt-1 flex min-w-0 items-center gap-1">
+              <code className="min-w-0 font-mono text-[13px] wrap-anywhere text-ink" data-pass-address={mandate.disposablePassAddress}>{mandate.disposablePassAddress}</code>
+              <CopyButton text={mandate.disposablePassAddress} compact />
+            </dd>
+          </div>
+        )}
+        {mandate.hskIssueTxHash && (
+          <div className="min-w-0 sm:col-span-2">
+            <dt className="text-[13px] text-muted">{t.v2.common.ownerAnchor}</dt>
+            <dd className="mt-1 min-w-0">
+              <a
+                href={hskTxUrl(mandate.hskIssueTxHash)}
+                target="_blank"
+                rel="noreferrer"
+                title={t.v2.common.ownerAnchorHint}
+                className="inline-flex max-w-full items-center gap-1 font-mono text-[13px] text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <span className="wrap-anywhere">{mandate.hskIssueTxHash}</span>
+                <ArrowUpRight size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              </a>
+              <span className="mt-0.5 block text-[12.5px] text-muted">{t.v2.common.ownerAnchorHint}</span>
+            </dd>
+          </div>
+        )}
+        {mandate.ownerWalletAddress && (
+          <div className="min-w-0">
+            <dt className="text-[13px] text-muted">{t.v2.mandate.ownerWallet}</dt>
+            <dd className="mt-1 font-mono text-[13px] wrap-anywhere text-ink">{mandate.ownerWalletAddress}</dd>
+          </div>
+        )}
+        {mandate.requestId && (
+          <div className="min-w-0">
+            <dt className="text-[13px] text-muted">{t.v2.mandate.requestId}</dt>
+            <dd className="mt-1 font-mono text-[13px] wrap-anywhere text-ink">{mandate.requestId}</dd>
+          </div>
+        )}
+      </dl>
+    </div>
+  );
+}
+
 function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot: WorkspaceSnapshot }) {
   const { locale, t } = useI18n();
   const parent = snapshot.mandates.find(({ id }) => id === mandate.parentId);
@@ -79,14 +143,17 @@ function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot:
           status={mandate.status === 'active' ? 'active' : mandate.status === 'pending' ? 'pending' : 'revoked'}
         />
       </div>
-      <dl className="grid content-start grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-2 lg:col-span-7">
-        {details.map(([label, value]) => value ? (
-          <div key={label} className="min-w-0">
-            <dt className="text-[13px] text-muted">{label}</dt>
-            <dd className="tnum mt-1 font-mono text-[13px] wrap-anywhere text-ink">{value}</dd>
-          </div>
-        ) : null)}
-      </dl>
+      <div className="grid min-w-0 content-start gap-5 lg:col-span-7">
+        <PassAuthorityDetails mandate={mandate} />
+        <dl className="grid content-start grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-2">
+          {details.map(([label, value]) => value ? (
+            <div key={label} className="min-w-0">
+              <dt className="text-[13px] text-muted">{label}</dt>
+              <dd className="tnum mt-1 font-mono text-[13px] wrap-anywhere text-ink">{value}</dd>
+            </div>
+          ) : null)}
+        </dl>
+      </div>
     </div>
   );
 }

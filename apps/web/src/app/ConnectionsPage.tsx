@@ -1,11 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, Copy, Settings2, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  ArrowUpRight, Check, Cloud, Copy, KeyRound, Loader2, MonitorSmartphone, QrCode, Settings2, Wallet, X,
+} from 'lucide-react';
 import openApi from '../../../../plugin/openapi.json';
 import { mapaeClient } from '../data/client';
 import type { AssistantConnection, WorkspaceSnapshot } from '../domain/types';
 import { localizeCategory, localizeRelativeTime, useI18n } from '../i18n';
 import { AssistantLogo, StatusChip, TokenBadge } from '../ui';
 import type { SnapshotMutation } from './AppShell';
+import { generateQrDataUrl } from '../lib/qr';
+import { discoverWallets, signWorkspaceSiweOnce } from '../lib/wallet';
+import { shortHex } from '../data/liveProof';
+import { btnSecondary, CopyButton } from './passKit';
 
 interface ConnectionsPageProps {
   snapshot: WorkspaceSnapshot;
@@ -21,7 +27,8 @@ const runClass = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-[
 
 const skillRules = [
   '# Mapae Payment Skill',
-  '- Set a mission cap before paid calls',
+  '- Set a mission cap before paid calls (mapae_request)',
+  '- Share approvalUrl with the user, then mapae_poll_approval',
   '- Use the scoped proxy token',
   '- Quote before payment',
   '- Pause for price drift approval',
@@ -29,13 +36,16 @@ const skillRules = [
   '- Close the mandate after the mission',
 ].join('\n');
 
-const toolList = [
-  'mapae_request(task, capUsd)',
-  'mapae_quote(merchantId, sku?)',
-  'mapae_pay(orderId, proxyToken)',
-  'mapae_status(proxyToken)',
+const MCP_TOOLS = [
+  'mapae_request(task, capUsd, assistantName?, category?, allowedCategories?, ttlHours?)',
+  'mapae_poll_approval(requestId, pollToken)',
+  'mapae_quote(merchantId, sku?, proxyToken?)',
+  'mapae_pay(orderId, proxyToken, driftApprovalId?, idempotencyKey?)',
+  'mapae_status(proxyToken | requestId + pollToken)',
   'mapae_close(proxyToken)',
-].join('\n');
+] as const;
+
+const toolList = MCP_TOOLS.join('\n');
 
 function liveOrigin(): string {
   if (typeof window === 'undefined') return 'https://mapae.web-three.net';
@@ -193,6 +203,191 @@ function ConfigurationDrawer({
   );
 }
 
+function EndpointRow({
+  icon, title, body, url, badges,
+}: {
+  icon: ReactNode;
+  title: string;
+  body: string;
+  url: string;
+  badges: string[];
+}) {
+  return (
+    <div className="min-w-0 rounded-[12px] border border-line bg-soft/45 p-3.5">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-[9px] bg-card text-accent ring-1 ring-inset ring-line">{icon}</span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[15px] font-semibold text-ink">{title}</h3>
+          <p className="mt-0.5 text-[13px] leading-relaxed text-muted">{body}</p>
+        </div>
+      </div>
+      <div className="mt-3 flex min-w-0 items-center gap-2 rounded-[10px] border border-line bg-card py-1 pl-3 pr-1">
+        <code className="min-w-0 flex-1 truncate font-mono text-[13.5px] text-ink" data-endpoint-url={url} title={url}>{url}</code>
+        <CopyButton text={url} compact />
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1">
+        {badges.map((b) => <StatusChip key={b} label={b} tone="neutral" />)}
+      </div>
+    </div>
+  );
+}
+
+function CloudHubCard() {
+  const { t } = useI18n();
+  const origin = liveOrigin();
+  return (
+    <section aria-labelledby="cloud-hub" data-testid="cloud-hub" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
+      <header className="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3.5">
+        <div className="min-w-0">
+          <h2 id="cloud-hub" className="flex items-center gap-2 text-[16px] font-semibold">
+            <Cloud size={17} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
+            {t.v2.hub.title}
+          </h2>
+          <p className="mt-0.5 text-[13.5px] text-muted">{t.v2.hub.subtitle}</p>
+        </div>
+        <StatusChip label="24/7" tone="money" icon="live" />
+      </header>
+      <div className="grid gap-3 p-4 lg:grid-cols-2">
+        <EndpointRow
+          icon={<Cloud size={16} strokeWidth={1.75} aria-hidden="true" />}
+          title={t.v2.hub.remoteTitle}
+          body={t.v2.hub.remoteBody}
+          url={`${origin}/mcp`}
+          badges={['No-Auth', 'CIBA', 'Streamable HTTP']}
+        />
+        <EndpointRow
+          icon={<KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />}
+          title={t.v2.hub.oauthTitle}
+          body={t.v2.hub.oauthBody}
+          url={`${origin}/mcp/oauth`}
+          badges={['OAuth 2.1', 'PKCE S256', 'RFC 9728', 'RFC 8414', 'RFC 7591']}
+        />
+      </div>
+      <div className="border-t border-line px-4 py-3">
+        <h3 className="mb-2 text-[13px] font-medium text-muted">{t.v2.hub.tools} · {MCP_TOOLS.length}</h3>
+        <ol className="grid gap-1 md:grid-cols-2" data-testid="mcp-tool-list">
+          {MCP_TOOLS.map((tool) => (
+            <li key={tool} className="min-w-0 rounded-[8px] bg-soft/70 px-2.5 py-1.5 font-mono text-[12.5px] wrap-anywhere text-ink-2">{tool}</li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+type PairState =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'ready'; code: string; pairUrl: string; expiresAt: string; qr: string | null }
+  | { kind: 'error' };
+
+function CrossDeviceSyncCard({ mutate }: { mutate: SnapshotMutation }) {
+  const { t } = useI18n();
+  const [pair, setPair] = useState<PairState>({ kind: 'idle' });
+  const [siwe, setSiwe] = useState<{ kind: 'idle' | 'signing' | 'done' | 'error'; message?: string }>({ kind: 'idle' });
+
+  async function generatePair() {
+    if (pair.kind === 'loading') return;
+    setPair({ kind: 'loading' });
+    const res = await mapaeClient.createPairingCode();
+    if (!res.ok) {
+      setPair({ kind: 'error' });
+      return;
+    }
+    const qr = await generateQrDataUrl(res.data.pairUrl).catch(() => null);
+    setPair({ kind: 'ready', code: res.data.code, pairUrl: res.data.pairUrl, expiresAt: res.data.expiresAt, qr });
+  }
+
+  async function siweSync() {
+    if (siwe.kind === 'signing') return;
+    setSiwe({ kind: 'signing' });
+    const wallets = await discoverWallets();
+    const wallet = wallets[0];
+    if (!wallet) {
+      setSiwe({ kind: 'error', message: t.v2.common.noWallet });
+      return;
+    }
+    const nonce = await mapaeClient.requestSiweNonce();
+    if (!nonce.ok) {
+      setSiwe({ kind: 'error', message: t.v2.sync.siweFailed });
+      return;
+    }
+    let signed: { address: string; message: string; signature: string };
+    try {
+      // 1-time wallet action: provider reference is dropped right after the single personal_sign
+      signed = await signWorkspaceSiweOnce({
+        wallet,
+        nonce: nonce.data.nonce,
+        domain: nonce.data.domain,
+        uri: nonce.data.uri,
+        chainId: nonce.data.chainId,
+        messageTemplate: nonce.data.messageTemplate,
+      });
+    } catch {
+      setSiwe({ kind: 'error', message: t.v2.sync.siweFailed });
+      return;
+    }
+    const verified = await mapaeClient.verifySiwe({ ...signed, nonce: nonce.data.nonce });
+    if (!verified.ok) {
+      setSiwe({ kind: 'error', message: t.v2.sync.siweFailed });
+      return;
+    }
+    const synced = verified.data.workspace;
+    if (synced) await mutate(async () => synced);
+    setSiwe({ kind: 'done', message: t.v2.sync.siweDone(shortHex(verified.data.address, 6, 4)) });
+  }
+
+  return (
+    <section aria-labelledby="cross-device-sync" data-testid="cross-device-sync" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
+      <header className="border-b border-line px-4 py-3.5">
+        <h2 id="cross-device-sync" className="flex items-center gap-2 text-[16px] font-semibold">
+          <MonitorSmartphone size={17} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
+          {t.v2.sync.title}
+        </h2>
+        <p className="mt-0.5 text-[13.5px] text-muted">{t.v2.sync.subtitle}</p>
+      </header>
+      <div className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className="min-w-0">
+          <button type="button" onClick={() => void generatePair()} disabled={pair.kind === 'loading'} className={runClass}>
+            {pair.kind === 'loading' ? <Loader2 size={15} strokeWidth={1.75} className="motion-safe:animate-spin" aria-hidden="true" /> : <QrCode size={15} strokeWidth={1.75} aria-hidden="true" />}
+            {t.v2.sync.pairCta}
+          </button>
+          {pair.kind === 'error' && <p role="status" className="mt-2 text-[13.5px] text-down">{t.v2.sync.pairFailed}</p>}
+          {pair.kind === 'ready' && (
+            <div className="mt-3 flex min-w-0 flex-wrap items-start gap-4" data-testid="pair-qr-panel">
+              {pair.qr && (
+                <img src={pair.qr} alt={t.v2.sync.qrAlt} width={168} height={168} className="size-[168px] shrink-0 rounded-[10px] border border-line bg-white p-1" />
+              )}
+              <div className="min-w-0 flex-1 space-y-2">
+                <div>
+                  <div className="text-[13px] text-muted">{t.v2.sync.pairUrl}</div>
+                  <div className="mt-1 flex min-w-0 items-center gap-1 rounded-[10px] border border-line bg-soft/50 py-1 pl-2.5 pr-1">
+                    <code className="min-w-0 flex-1 font-mono text-[12.5px] wrap-anywhere text-ink" data-pair-url={pair.pairUrl}>{pair.pairUrl}</code>
+                    <CopyButton text={pair.pairUrl} compact />
+                  </div>
+                </div>
+                <StatusChip label={t.v2.sync.pairExpiry} tone="warn" icon="pending" />
+                <p className="text-[13px] leading-relaxed text-muted">{t.v2.sync.pairHint}</p>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 rounded-[12px] border border-line bg-soft/45 p-3.5">
+          <button type="button" onClick={() => void siweSync()} disabled={siwe.kind === 'signing'} className={`${btnSecondary} w-full`}>
+            {siwe.kind === 'signing' ? <Loader2 size={15} strokeWidth={1.75} className="motion-safe:animate-spin" aria-hidden="true" /> : <Wallet size={15} strokeWidth={1.75} aria-hidden="true" />}
+            {siwe.kind === 'signing' ? t.v2.sync.siweSigning : t.v2.sync.siweCta}
+          </button>
+          <div className="mt-2"><StatusChip label={t.v2.common.walletNeverStays} tone="money" icon="active" /></div>
+          <p className="mt-2 text-[13px] leading-relaxed text-muted">{t.v2.sync.siweHint}</p>
+          {siwe.message && (
+            <p role="status" className={`mt-2 text-[13.5px] ${siwe.kind === 'done' ? 'text-money' : 'text-ink-2'}`}>{siwe.message}</p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function ConnectionsPage({ snapshot, mutate, busy, onViewMandate }: ConnectionsPageProps) {
   const { locale, t } = useI18n();
   const [configId, setConfigId] = useState<string | null>(null);
@@ -226,6 +421,7 @@ export function ConnectionsPage({ snapshot, mutate, busy, onViewMandate }: Conne
 
   return (
     <div className="grid min-w-0 gap-5">
+      <CloudHubCard />
       <dl className="grid grid-cols-2 overflow-hidden rounded-[14px] border border-line bg-card md:grid-cols-4">
         {stats.map(([label, value], index) => (
           <div key={label} className={`min-w-0 border-line px-5 py-5 ${index % 2 ? 'border-l' : 'md:border-l md:first:border-l-0'} ${index >= 2 ? 'border-t md:border-t-0' : ''}`}>
@@ -284,6 +480,8 @@ export function ConnectionsPage({ snapshot, mutate, busy, onViewMandate }: Conne
           {snapshot.connections.length === 0 && <li className="px-4 py-10 text-center text-[15px] text-muted">{t.connections.noAssistants}</li>}
         </ul>
       </section>
+
+      <CrossDeviceSyncCard mutate={mutate} />
 
       {selected && (
         <ConfigurationDrawer

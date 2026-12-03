@@ -51,6 +51,69 @@ export interface MapaeRecord {
   ccipStatus?: 'none' | 'dispatched' | 'propagated';
   hskTxHash?: string | null;
   merkleRoot?: string | null;
+  /**
+   * Disposable 1-time Pass Vault address (EVM). Derived inside MapaeSignerDO from a server-held secret;
+   * the private key is NEVER persisted, returned, or logged. Optional only for legacy persisted records —
+   * the engine backfills it on load so every live mandate exposes one.
+   */
+  disposablePassAddress?: string | null;
+  /** Global CIBA approval request (`req_...`) that produced this mandate, if any */
+  requestId?: string | null;
+  /** Optional HSK Mainnet 177 `MapaeRegistry.issue()` tx hash anchored by the owner's 1-time wallet sign */
+  hskIssueTxHash?: string | null;
+  /** Optional owner wallet address that anchored the pass (wallet disconnects right after signing) */
+  ownerWalletAddress?: string | null;
+  /** Vault lifecycle: unused allowance is swept back to the owner on close / revoke */
+  sweepStatus?: MapaeSweepStatus;
+  /** Unused allowance (KRW) swept back to the owner at close / revoke time */
+  sweptAmountKrw?: number;
+}
+
+export type MapaeSweepStatus = 'active' | 'swept_to_owner' | 'revoked_swept';
+
+/** Alias used by V2 docs/UI: a Mapae mandate == MapaeRecord */
+export type MapaeMandate = MapaeRecord;
+
+export type CibaRequestStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+/** Public (safe) projection of a global CIBA approval request — never contains proxyToken or pollToken */
+export interface ApprovalRequestSummary {
+  requestId: string;
+  status: CibaRequestStatus;
+  assistantName: string;
+  task: string;
+  capUsd: number;
+  budgetKrw: number;
+  category: string;
+  allowedCategories: string[];
+  ttlHours: number;
+  disposablePassAddress: string;
+  expiresAt: string;
+  createdAt: string;
+  decidedAt: string | null;
+  hskIssueTxHash: string | null;
+  ownerWalletAddress: string | null;
+  registryAddress: string | null;
+  chainId: number;
+}
+
+/** Public (safe) projection of a global CIBA price-drift approval — never contains driftPollToken */
+export interface DriftRequestSummary {
+  driftId: string;
+  status: CibaRequestStatus;
+  mandateId: string;
+  orderId: string;
+  merchantName: string;
+  quotedKrw: number;
+  liveKrw: number;
+  quotedUsd: number;
+  liveUsd: number;
+  driftBps: number;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  driftApprovalId: string | null;
+  receiptDecision: string | null;
 }
 
 export type MapaePublicView = Omit<MapaeRecord, 'proxyToken'> & {
@@ -103,6 +166,8 @@ export interface PaymentReceipt {
   eip712Digest?: string;
   settlementTxHash?: string;
   hskAnchorTxHash?: string;
+  idempotencyKey?: string;
+  idempotentReplay?: boolean;
   createdAt: string;
   microFoldable: boolean;
 }

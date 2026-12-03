@@ -3,11 +3,32 @@ import type { AppView, WorkspaceSnapshot } from './domain/types';
 import { INITIAL_SNAPSHOT, mapaeClient } from './data/client';
 import { LandingPage } from './landing/LandingPage';
 import { AppShell } from './app/AppShell';
+import { ApprovePassPage, type ApproveRoute } from './app/ApprovePassPage';
+import { PairPage } from './app/PairPage';
 import { I18nProvider } from './i18n';
 
-function parseRoute(): { surface: 'landing' | 'app'; view: AppView } {
+type Surface = 'landing' | 'app' | 'approve' | 'pair';
+
+interface Route {
+  surface: Surface;
+  view: AppView;
+  approve?: ApproveRoute;
+  pairCode?: string;
+}
+
+const DRIFT_ROUTE_RE = /^\/approve\/drift\/([A-Za-z0-9_-]{1,80})$/;
+const REQUEST_ROUTE_RE = /^\/approve\/([A-Za-z0-9_-]{1,80})$/;
+const PAIR_ROUTE_RE = /^\/pair\/([A-Za-z0-9_-]{1,120})$/;
+
+function parseRoute(): Route {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   if (path === '/' || path === '') return { surface: 'landing', view: 'overview' };
+  const drift = DRIFT_ROUTE_RE.exec(path);
+  if (drift) return { surface: 'approve', view: 'overview', approve: { kind: 'drift', driftId: drift[1] } };
+  const request = REQUEST_ROUTE_RE.exec(path);
+  if (request) return { surface: 'approve', view: 'overview', approve: { kind: 'request', requestId: request[1] } };
+  const pair = PAIR_ROUTE_RE.exec(path);
+  if (pair) return { surface: 'pair', view: 'overview', pairCode: pair[1] };
   if (path.startsWith('/app/activity')) return { surface: 'app', view: 'activity' };
   if (path.startsWith('/app/mandates')) return { surface: 'app', view: 'mandates' };
   if (path.startsWith('/app/wallets')) return { surface: 'app', view: 'wallets' };
@@ -22,7 +43,9 @@ function viewToPath(surface: 'landing' | 'app', view: AppView): string {
 }
 
 export function App() {
-  const [route, setRoute] = useState(parseRoute);
+  const [route, setRoute] = useState<Route>(parseRoute);
+  // /approve/* and /pair/* render immediately and never wait on (or race) the console workspace bootstrap
+  const consoleSurface = route.surface === 'landing' || route.surface === 'app';
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = window.localStorage.getItem('mapae-theme');
     return saved === 'dark' ? 'dark' : 'light';
@@ -47,8 +70,9 @@ export function App() {
     setSnapshot(live);
   }, []);
 
-  // Hydrate live Worker DO state on mount
+  // Hydrate live Worker DO state once the landing/console surface is shown
   useEffect(() => {
+    if (!consoleSurface) return;
     let active = true;
     const capturedEpoch = epochRef.current;
     mapaeClient
@@ -62,7 +86,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [applyRemoteSnapshot]);
+  }, [consoleSurface, applyRemoteSnapshot]);
 
   // Live background sync while viewing Console (epoch + revision guarded against stale poll overwrite!)
   useEffect(() => {
@@ -121,7 +145,11 @@ export function App() {
 
   return (
     <I18nProvider>
-      {route.surface === 'landing' ? (
+      {route.surface === 'approve' && route.approve ? (
+        <ApprovePassPage route={route.approve} theme={theme} onToggleTheme={toggleTheme} />
+      ) : route.surface === 'pair' && route.pairCode ? (
+        <PairPage code={route.pairCode} theme={theme} onToggleTheme={toggleTheme} />
+      ) : route.surface === 'landing' ? (
         <LandingPage
           theme={theme}
           onToggleTheme={toggleTheme}

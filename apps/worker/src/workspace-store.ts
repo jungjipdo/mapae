@@ -95,6 +95,12 @@ export interface WorkspaceMandate {
     chain: string;
     status: 'none' | 'in_transit' | 'mirrored';
   }>;
+  disposablePassAddress?: string | null;
+  requestId?: string | null;
+  hskIssueTxHash?: string | null;
+  ownerWalletAddress?: string | null;
+  sweepStatus?: 'active' | 'swept_to_owner' | 'revoked_swept';
+  sweptUsd?: number;
 }
 
 export interface WorkspaceActivity {
@@ -407,11 +413,15 @@ export function createInitialWallets(): WorkspaceWallet[] {
   ];
 }
 
-export function createEmptyWorkspaceStoreState(): WorkspaceStoreState {
+export function createEmptyWorkspaceStoreState(mode: 'SANDBOX' | 'LIVE' = 'SANDBOX'): WorkspaceStoreState {
+  const wallets =
+    mode === 'LIVE'
+      ? createInitialWallets().map((w) => ({ ...w, balanceUsd: 0, reservedUsd: 0, connected: false }))
+      : createInitialWallets();
   return {
     seeded: false,
     workspaceRevision: 1,
-    wallets: createInitialWallets(),
+    wallets,
     railStatuses: {
       'rail-hsp': 'Active',
       'rail-3009': 'Active',
@@ -1664,9 +1674,18 @@ export class WorkspaceStore {
           createdAt: m.createdAt,
           status: mapStatusForMandate(m.status),
           proxyTokenPreview: m.proxyTokenPreview,
-          hskTxHash: m.hskTxHash ?? null,
+          hskTxHash: m.hskIssueTxHash ?? m.hskTxHash ?? null,
           ccipMessageId: m.ccipMessageId ?? null,
           ccipDestinations: dests,
+          disposablePassAddress: m.disposablePassAddress ?? null,
+          requestId: m.requestId ?? null,
+          hskIssueTxHash: m.hskIssueTxHash ?? null,
+          ownerWalletAddress: m.ownerWalletAddress ?? null,
+          sweepStatus: m.sweepStatus ?? 'active',
+          sweptUsd:
+            typeof m.sweptAmountKrw === 'number'
+              ? Number((m.sweptAmountKrw / KRW_PER_USDC).toFixed(2))
+              : 0,
         };
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));

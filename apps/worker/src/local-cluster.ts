@@ -1,0 +1,74 @@
+/**
+ * In-process multi-workspace cluster for Vitest. Uses the EXACT production gateway, coordinator,
+ * and per-workspace runtime factory — only the transport (DO stubs → in-memory map) differs.
+ */
+import type { Hex } from 'viem';
+import { createMemoryCoordinator, type MapaeCoordinator } from './coordinator.js';
+import { handleGatewayRequest } from './gateway.js';
+import { INTERNAL_BOOTSTRAP_OWNER_HEADER, INTERNAL_WS_HEADER } from './http-util.js';
+import {
+  createWorkspaceRuntime,
+  derivePassVaultSecret,
+  prepareWorkspaceStates,
+  SANDBOX_FALLBACK_KEY,
+  type WorkspaceRuntime,
+} from './index.js';
+
+export interface LocalClusterOptions {
+  network?: 'testnet' | 'mainnet';
+  registryAddress?: string | null;
+  allowPriceMutationHook?: boolean;
+  origin?: string;
+}
+
+export interface LocalMapaeCluster {
+  coordinator: MapaeCoordinator;
+  /** Same semantics as `fetch` against the production Worker. Relative paths resolve against `origin`. */
+  request: (input: string, init?: RequestInit) => Promise<Response>;
+  getRuntime: (workspaceId: string) => WorkspaceRuntime | undefined;
+}
+
+export function createLocalMapaeCluster(options?: LocalClusterOptions): LocalMapaeCluster {
+  const coordinator = createMemoryCoordinator();
+  const runtimes = new Map<string, WorkspaceRuntime>();
+  const origin = options?.origin ?? 'https://mapae.test';
+  const cfg = {
+    network: options?.network ?? 'testnet',
+    mode: 'SANDBOX' as const,
+    hspMcpUrl: 'https://mcp-qa.hashkeymerchant.com/mcp',
+    signerPrivateKey: SANDBOX_FALLBACK_KEY as Hex,
+    passVaultSecret: derivePassVaultSecret({}),
+    registryAddress: options?.registryAddress ?? null,
+    mirrorAddress: null,
+    enforceOwnerCookie: true,
+    allowPriceMutationHook: options?.allowPriceMutationHook ?? true,
+    coordinator,
+  };
+
+  const getOrCreate = (workspaceId: string, bootstrapOwnerSecret?: string): WorkspaceRuntime => {
+    const existing = runtimes.get(workspaceId);
+    if (existing) return existing;
+    const prepared = prepareWorkspaceStates('SANDBOX', undefined, undefined, bootstrapOwnerSecret);
+    const runtime = createWorkspaceRuntime(cfg, workspaceId, prepared.engineState, prepared.workspaceState);
+    runtimes.set(workspaceId, runtime);
+    return runtime;
+  };
+
+  const forward = async (workspaceId: string, request: Request, bootstrapOwnerSecret?: string) => {
+    const runtime = getOrCreate(workspaceId, bootstrapOwnerSecret);
+    const headers = new Headers(request.headers);
+    headers.set(INTERNAL_WS_HEADER, workspaceId);
+    if (bootstrapOwnerSecret) headers.set(INTERNAL_BOOTSTRAP_OWNER_HEADER, bootstrapOwnerSecret);
+    return runtime.app.fetch(new Request(request, { headers }));
+  };
+
+  return {
+    coordinator,
+    getRuntime: (workspaceId) => runtimes.get(workspaceId),
+    request: async (input, init) => {
+      const url = input.startsWith('http') ? input : `${origin}${input}`;
+      const res = await handleGatewayRequest(new Request(url, init), { coordinator, forward });
+      return res ?? new Response('static asset', { status: 200 });
+    },
+  };
+}

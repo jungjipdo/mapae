@@ -1,0 +1,117 @@
+{
+  "schemaVersion": "mapae-dc0-correlated-v1",
+  "verifiedAt": "2026-12-03T05:25:13.474Z",
+  "summary": "Single-order correlated cross-chain proof binding ONE HSK Mainnet (177) mandateId directly to ONE Official HSP QA Sepolia USDC payment-safe settlement by exact tokenTotalRaw micro-USDC amount, merchant scopeHash, and keccak256(flowId:sepoliaTx) order hash.",
+  "hskMainnet": {
+    "chainId": 177,
+    "network": "HashKey Chain Mainnet",
+    "explorer": "https://hsk.blockscout.com",
+    "registryAddress": "0x3a8460060904Fe4009C8dFde18D6F1c95Ab1e3D3",
+    "owner": "0xAb2B8098407E96D923BC2f4C967Fcbaf34063098",
+    "mandateId": "0x70ea28b9520d45e99dc291146a5b6c97568c903fe6eb4ccfae044a0b7eaffce2",
+    "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "scopeHash": "0xfb993253acf55c05cf2b648c52a39a85fb45f1dd49f522fa2353fb559d8b7238",
+    "scopedMerchantPayee": "0xca3290e106cfdabd86b0a213a99e51685b58d139",
+    "capMicros": "150000",
+    "consumedMicros": "100021",
+    "remainingAuthoritySealedMicros": "49979",
+    "hspOrderHash": "0x2fa214100ab09ac6426874b48c953cf379db86a5382f16af33dcf468938b1efa",
+    "hspRef": "hsp:sepolia:flow:3315c4c9-2677-43f9-b250-e874088acd3f:tx:0x974d55f8e6408607fd1dae553992c38190ba2dd5b725fdbddce6bd5d01bba959",
+    "merkleRoot": "0x153931940f23b3bd995c95941826f9d0f5ec25371b8e18a54b1ef200c9779ec5",
+    "txs": {
+      "issue": "0xc08ebda340390803beba3f7550ed42730b8ce04aa77798929492a1a3e81859da",
+      "consume": "0x7603eb46eb2dc36fcdd5dbbea30ff4316c445bc5bc4e83131f6a4f2a2758f9e9",
+      "anchorReceipts": "0x628bf479e34d13ed939c2ad447743cd8c6fd22b60a08fff6cf20386d47e9d8a6",
+      "revoke": "0x7227beae0c31bdf26691ed7fc07212f903732dfebadde9a3165cbb6839faf022"
+    },
+    "blocks": {
+      "issue": 30964055,
+      "consume": 30964152,
+      "anchorReceipts": 30964187,
+      "revoke": 30964188
+    },
+    "onchainReadback": {
+      "spent": "100021",
+      "budgetCap": "150000",
+      "revoked": true,
+      "consumedOrdersFlag": true,
+      "anchoredBatch0MerkleRoot": "0x153931940f23b3bd995c95941826f9d0f5ec25371b8e18a54b1ef200c9779ec5",
+      "anchoredBatch0HspRef": "hsp:sepolia:flow:3315c4c9-2677-43f9-b250-e874088acd3f:tx:0x974d55f8e6408607fd1dae553992c38190ba2dd5b725fdbddce6bd5d01bba959",
+      "isEffectiveActiveAfterRevoke": false
+    },
+    "reverts": {
+      "merchantNotInScope": {
+        "errorName": "MerchantNotInScope",
+        "selector": "0x3fe2db1c",
+        "rawData": "0x3fe2db1c000000000000000000000000000000000000000000000000000000000000deadfb993253acf55c05cf2b648c52a39a85fb45f1dd49f522fa2353fb559d8b7238",
+        "args": [
+          "0x000000000000000000000000000000000000dEaD",
+          "0xfb993253acf55c05cf2b648c52a39a85fb45f1dd49f522fa2353fb559d8b7238"
+        ]
+      },
+      "orderAlreadyConsumed": {
+        "errorName": "OrderAlreadyConsumed",
+        "selector": "0x0a374dfc",
+        "rawData": "0x0a374dfc70ea28b9520d45e99dc291146a5b6c97568c903fe6eb4ccfae044a0b7eaffce22fa214100ab09ac6426874b48c953cf379db86a5382f16af33dcf468938b1efa",
+        "args": [
+          "0x70ea28b9520d45e99dc291146a5b6c97568c903fe6eb4ccfae044a0b7eaffce2",
+          "0x2fa214100ab09ac6426874b48c953cf379db86a5382f16af33dcf468938b1efa"
+        ]
+      },
+      "exceedsMapaeCap": {
+        "errorName": "ExceedsMapaeCap",
+        "selector": "0xfd0c2856",
+        "rawData": "0xfd0c285600000000000000000000000000000000000000000000000000000000000186b5000000000000000000000000000000000000000000000000000000000000ea4b00000000000000000000000000000000000000000000000000000000000249f0",
+        "args": [
+          "100021",
+          "59979",
+          "150000"
+        ]
+      },
+      "postRevokeParentChainInactive": {
+        "errorName": "ParentChainInactive",
+        "selector": "0x0b895647",
+        "rawData": "0x0b89564770ea28b9520d45e99dc291146a5b6c97568c903fe6eb4ccfae044a0b7eaffce2",
+        "args": [
+          "0x70ea28b9520d45e99dc291146a5b6c97568c903fe6eb4ccfae044a0b7eaffce2"
+        ]
+      }
+    }
+  },
+  "driftCheckpoint": {
+    "initialQuotedUsd": "0.08",
+    "initialQuotedMicros": "80000",
+    "liveMerchantUsd": "0.10",
+    "liveMerchantMicros": "100000",
+    "driftBps": 2500,
+    "driftThresholdBps": 500,
+    "policyDecisionBeforeApproval": "held_price_drift",
+    "ownerApprovedAt": "2026-12-03T05:23:56.195Z",
+    "approvedPayTo": "0xca3290e106cfdabd86b0a213a99e51685b58d139",
+    "approvedMandateId": "0x70ea28b9520d45e99dc291146a5b6c97568c903fe6eb4ccfae044a0b7eaffce2"
+  },
+  "hspQaSepolia": {
+    "chainId": 11155111,
+    "network": "Ethereum Sepolia",
+    "explorer": "https://eth-sepolia.blockscout.com",
+    "gateway": "https://mcp-qa.hashkeymerchant.com/",
+    "merchantName": "MAPAE",
+    "attributionVerified": true,
+    "flowId": "3315c4c9-2677-43f9-b250-e874088acd3f",
+    "status": "payment-safe",
+    "amountUsd": "0.10",
+    "tokenTotalRaw": "100021",
+    "payTo": "0xca3290e106cfdabd86b0a213a99e51685b58d139",
+    "eip712Digest": "0xa06a4564d4bdb32c8aa4afe452f2776abaab2c8e8feac76e27b0d391837853e1",
+    "sepoliaTxHash": "0x974d55f8e6408607fd1dae553992c38190ba2dd5b725fdbddce6bd5d01bba959",
+    "publicFlowApiUrl": "https://merchant-qa.hashkeymerchant.com/api/v1/payment/flow/3315c4c9-2677-43f9-b250-e874088acd3f",
+    "sourceProofFile": "docs/evidence/live-hsp-qa-proof-correlated.json"
+  },
+  "correlationInvariants": {
+    "exactAmountMatch": true,
+    "exactMerchantScopeMatch": true,
+    "exactOrderHashConsumed": true,
+    "exactAnchoredHspRefMatch": true,
+    "exactRevokedAfterSeal": true
+  }
+}

@@ -96,6 +96,78 @@ export interface MandateItem {
     chain: string;
     status: CcipPropagationStatus;
   }>;
+  /** V2 1-time scoped spending authority pass (non-custodial cap & reservation) */
+  disposablePassAddress?: string | null;
+  requestId?: string | null;
+  hskIssueTxHash?: string | null;
+  ownerWalletAddress?: string | null;
+  sweepStatus?: PassSealStatus;
+  sweptUsd?: number;
+}
+
+/** `swept_to_owner` / `revoked_swept` mean the remaining authority was sealed and the reservation released (no token transfer). */
+export type PassSealStatus = 'none' | 'active' | 'swept_to_owner' | 'revoked_swept';
+
+export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface ApprovalRequestSummary {
+  requestId: string;
+  status: ApprovalRequestStatus;
+  assistantName: string;
+  task: string;
+  capUsd: number;
+  budgetKrw: number;
+  category: string;
+  allowedCategories: string[];
+  ttlHours: number;
+  disposablePassAddress: string;
+  expiresAt: string;
+  createdAt: string;
+  decidedAt: string | null;
+  hskIssueTxHash: string | null;
+  ownerWalletAddress: string | null;
+  registryAddress: string | null;
+  chainId: number;
+}
+
+export interface PublicPassView {
+  mandateId?: string;
+  assistantName?: string;
+  task?: string;
+  disposablePassAddress?: string | null;
+  hasProxyToken?: boolean;
+  proxyTokenPreview?: string | null;
+  hskIssueTxHash?: string | null;
+  ownerWalletAddress?: string | null;
+  expiresAt?: string;
+}
+
+export interface DriftRequestSummary {
+  driftId: string;
+  status: ApprovalRequestStatus;
+  mandateId: string;
+  orderId: string;
+  merchantName: string;
+  quotedKrw: number;
+  liveKrw: number;
+  quotedUsd: number;
+  liveUsd: number;
+  driftBps: number;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  driftApprovalId: string | null;
+  receiptDecision: string | null;
+}
+
+export interface SiweNonceResponse {
+  nonce: string;
+  expiresAt: string;
+  domain: string;
+  uri: string;
+  chainId: number;
+  statement: string;
+  messageTemplate: string;
 }
 
 export interface ActivityRecord {

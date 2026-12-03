@@ -1,0 +1,124 @@
+{
+  "verifiedAt": "2026-12-03T05:00:25.680Z",
+  "mcpUrl": "https://mcp-qa.hashkeymerchant.com/",
+  "merchantName": "MAPAE",
+  "payer": "0xAb2B8098407E96D923BC2f4C967Fcbaf34063098",
+  "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+  "amountUsd": "0.12",
+  "chainConfig": {
+    "network": "sepolia",
+    "chain_id": 11155111,
+    "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+    "symbol": "USDC",
+    "decimals": 6,
+    "payment_protocol": "eip3009"
+  },
+  "flowId": "60ab0658-582b-4d16-9585-4ca5fd85190a",
+  "paymentRequestId": "PAY-MX732J46-FGCO",
+  "cartHash": "f607b78b1d4fce34534b372279df03e2908db32f7208f1c035ded58f53bfa9b3",
+  "tokenTotalRaw": "120025",
+  "eip712Digest": "0xce0dcc472a7b394ced46136c8f83c8eca617bb0965caec4a5cd9a9c93f660e7c",
+  "signature": "0xba34947406032b096efd30d6be7cb9aead90469a8fd6642b1ba376865ff0c26c7448d7a9f204a8edf2ccc2e32701e0ddcfbd19ae7e2817c9cba52fcdf24240f01c",
+  "status": "payment-safe",
+  "txHash": "0x5d891c2c9fbdf7af1e184500d72175b14e471db00031dacf0c008b27a030ae3b",
+  "attributionVerified": true,
+  "steps": [
+    {
+      "step": "initialize",
+      "status": "ok",
+      "sessionId": "73BHXUIV26ZYGR3GWX6F3HBRRY"
+    },
+    {
+      "step": "get_chain_config",
+      "status": "ok",
+      "token": {
+        "network": "sepolia",
+        "chain_id": 11155111,
+        "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+        "symbol": "USDC",
+        "decimals": 6,
+        "payment_protocol": "eip3009"
+      }
+    },
+    {
+      "step": "create_order",
+      "status": "ok",
+      "flowId": "60ab0658-582b-4d16-9585-4ca5fd85190a",
+      "paymentRequestId": "PAY-MX732J46-FGCO"
+    },
+    {
+      "step": "get_order",
+      "status": "ok"
+    },
+    {
+      "step": "prepare_payment",
+      "status": "ok",
+      "cartHash": "f607b78b1d4fce34534b372279df03e2908db32f7208f1c035ded58f53bfa9b3",
+      "tokenTotalRaw": "120025"
+    },
+    {
+      "step": "eip712_sign",
+      "status": "ok",
+      "digest": "0xce0dcc472a7b394ced46136c8f83c8eca617bb0965caec4a5cd9a9c93f660e7c"
+    },
+    {
+      "step": "finalize_payment",
+      "status": "ok"
+    },
+    {
+      "step": "submit_payment",
+      "status": "ok"
+    },
+    {
+      "step": "query_payment",
+      "status": "ok",
+      "finalStatus": "payment-safe",
+      "txHash": "0x5d891c2c9fbdf7af1e184500d72175b14e471db00031dacf0c008b27a030ae3b",
+      "attributionVerified": true
+    }
+  ],
+  "queryResponse": {
+    "attribution_verified": true,
+    "expected_merchant_name": "MAPAE",
+    "flow_id": "60ab0658-582b-4d16-9585-4ca5fd85190a",
+    "merchant_name": "MAPAE",
+    "payment": {
+      "amount": "0.120025",
+      "base_fee": "0.01",
+      "broadcast_at": "2026-12-03T12:57:32.899055+08:00",
+      "chain": "eip155:11155111",
+      "content_id": "cart_mx732j46_vgs6el",
+      "created_at": "2026-12-03T12:57:29.666467+08:00",
+      "deadline_time": "2026-12-03T13:57:28+08:00",
+      "extra_protocol": "eip3009",
+      "flow_id": "60ab0658-582b-4d16-9585-4ca5fd85190a",
+      "gas_fee": "0",
+      "gas_fee_advanced": false,
+      "gas_fee_amount": "0.00000000000216",
+      "gas_limit": 183572,
+      "included_at": "2026-12-03T12:57:37.674225+08:00",
+      "network": "sepolia",
+      "network_fee": "0",
+      "order_amount": "0.120024",
+      "pay_amount": "0.120025",
+      "payer_address": "0xAb2B8098407E96D923BC2f4C967Fcbaf34063098",
+      "payment_request_id": "PAY-MX732J46-FGCO",
+      "product_amount": "0.120024",
+      "request_id": "ee337daf-e300-472f-906f-dae0a0cebb9f",
+      "status": "payment-safe",
+      "status_reason": "Block safe confirmed",
+      "to_pay_address": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "token": "USDC",
+      "token_address": "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238",
+      "tx_signature": "0x5d891c2c9fbdf7af1e184500d72175b14e471db00031dacf0c008b27a030ae3b",
+      "updated_at": "2026-12-03T13:00:20.508731+08:00",
+      "usd_additional_amount": "0",
+      "usd_amount": "0.12",
+      "usd_amount_rate": "0.9998",
+      "usd_pay_amount": "0.12",
+      "usd_product_amount": "0.12"
+    },
+    "payment_request_id": "PAY-MX732J46-FGCO",
+    "status": "payment-safe"
+  }
+}

@@ -27,16 +27,16 @@ This skill defines strict payment operating rules for commercial AI assistants (
 3. **No Approval Fatigue & No Unauthorized Actions**
    - Ask the user for **one single approval** when issuing the Mapae for the mission.
    - Once active, settle in-scope metered API calls within budget automatically via \`mapae_quote\` + \`mapae_pay\` without interrupting the user.
-   - If \`mapae_pay\` returns \`decision: "held_price_drift"\`, pause and let the user confirm the drift in one tap.
+   - If \`mapae_pay\` returns \`decision: "held_price_drift"\`, send the returned \`driftApprovalUrl\` to the user, then poll \`mapae_poll_approval(driftRequestId, driftPollToken)\`.
    - If \`mapae_pay\` returns \`blocked_exceeds_cap\`, \`blocked_revoked\`, \`blocked_expired\`, \`blocked_scope\`, or \`blocked_replay\`, stop immediately and report the reason cleanly.
 
 4. **Clean Mission Closeout**
    - When the mission completes, call \`mapae_close(proxyToken)\` to seal remaining allowance and anchor the receipt Merkle root on HSK Chain.
 
-## Standard 5-Tool Workflow
+## Standard 6-Tool Workflow (24/7 Cloud AI CIBA)
 
-1. \`mapae_request(task, capUsd, assistantName, category, allowedCategories, ttlHours)\` → pushes 1-tap approval sheet to Mapae PWA
-2. User approves in 1 tap → receives scoped proxy token \`mpt_...\` (0 wallet keys in assistant context)
+1. \`mapae_request(task, capUsd, assistantName, category, allowedCategories, ttlHours)\` → returns \`approvalUrl\` + \`pollToken\` + disposable pass address; share \`approvalUrl\` with the user
+2. \`mapae_poll_approval(requestId, pollToken)\` → once the user taps Approve on any phone/desktop, returns the scoped proxy token \`mpt_...\` (0 wallet keys in assistant context)
 3. \`mapae_quote(merchantId, sku)\` → fetches authoritative HSP order terms and locks price snapshot
 4. \`mapae_pay(orderId, proxyToken)\` → isolated Credential Proxy verifies policy, executes 7-step HSP settlement, and records cumulative spend on HSK Chain
 5. \`mapae_status(proxyToken)\` / \`mapae_close(proxyToken)\` → check remaining cap or close mission with anchored receipts
@@ -66,7 +66,8 @@ export function buildPluginManifest(origin: string) {
       remote_mcp: {
         transport: 'streamable-http',
         endpoint: `${origin}/mcp`,
-        tools: ['mapae_request', 'mapae_quote', 'mapae_pay', 'mapae_status', 'mapae_close'],
+        oauth_endpoint: `${origin}/mcp/oauth`,
+        tools: ['mapae_request', 'mapae_poll_approval', 'mapae_quote', 'mapae_pay', 'mapae_status', 'mapae_close'],
       },
       rest_api: {
         base_url: `${origin}/api/v1`,

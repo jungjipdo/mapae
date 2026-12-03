@@ -11,6 +11,7 @@ import { ConnectionsPage } from './ConnectionsPage';
 import { MandatesPage } from './MandatesPage';
 import { OverviewPage } from './OverviewPage';
 import { WalletsPage } from './WalletsPage';
+import { SandboxProofStrip } from './LiveProofInspector';
 
 export interface AppShellProps {
   view: AppView;
@@ -63,6 +64,7 @@ export function AppShell({
   const [confirmReset, setConfirmReset] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ message: string } | null>(null);
+  const [proofOpen, setProofOpen] = useState(false);
   const menuRegion = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const toastRegion = useRef<HTMLDivElement>(null);
@@ -227,6 +229,16 @@ export function AppShell({
         ).then((ok) => {
           if (ok) navigate('activity');
         });
+      },
+    },
+    {
+      id: 'inspect-live-proof',
+      label: t.v2.sandbox.inspect,
+      hint: 'DC-0',
+      run: () => {
+        setCmdOpen(false);
+        setConfirmReset(false);
+        setProofOpen(true);
       },
     },
     {
@@ -401,6 +413,8 @@ export function AppShell({
             </button>
           </div>
         </header>
+
+        <SandboxProofStrip open={proofOpen} onOpenChange={setProofOpen} workspaceId={snapshot.workspaceId} />
 
         {view === 'overview' && <OverviewPage snapshot={snapshot} range={range} onActivity={openActivity} onNavigate={navigate} />}
         {view === 'activity' && (

@@ -10,7 +10,13 @@ import {
   type PaymentReceipt,
   type SettlementMode,
 } from '@mapae/shared';
-import { computeMerkleRoot, deterministicBytes32, generateProxyToken, randomHex } from './crypto.js';
+import {
+  computeMerkleRoot,
+  deriveDisposablePassAddress,
+  deterministicBytes32,
+  generateProxyToken,
+  randomHex,
+} from './crypto.js';
 import { HspAdapter } from './hsp-adapter.js';
 import { DEMO_MERCHANTS } from './merchants.js';
 
@@ -51,6 +57,44 @@ export interface MapaeEngineState {
   receipts: PaymentReceipt[];
   events: ArchitectureEvent[];
   revokedOnMirror: Record<string, string>;
+  /** Private per-workspace fallback vault seed (used only when no server vault secret is injected). NEVER exposed. */
+  passVaultSeed?: string;
+  /** mandateId -> derivation salt for its disposable pass key (salt alone is useless without the vault secret) */
+  passSalts?: Record<string, string>;
+}
+
+export interface MapaeEngineOptions {
+  /** Server-held secret for deterministic disposable pass derivation (shared by every Signer DO). */
+  passVaultSecret?: string;
+}
+
+export interface ApprovedIssueParams extends MapaeIssueRequest {
+  disposablePassAddress?: string | null;
+  passSalt?: string;
+  requestId?: string | null;
+  hskIssueTxHash?: string | null;
+  ownerWalletAddress?: string | null;
+}
+
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+export function normalizeOptionalTxHash(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !TX_HASH_RE.test(value)) throw new Error('INVALID_HSK_TX_HASH');
+  return value.toLowerCase();
+}
+
+export function normalizeOptionalAddress(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !EVM_ADDRESS_RE.test(value)) throw new Error('INVALID_OWNER_WALLET_ADDRESS');
+  return value.toLowerCase();
+}
+
+function sweepStatusFor(status: MapaeRecord['status']): NonNullable<MapaeRecord['sweepStatus']> {
+  if (status === 'revoked') return 'revoked_swept';
+  if (status === 'closed') return 'swept_to_owner';
+  return 'active';
 }
 
 export interface PaymentPolicyHooks {
@@ -118,11 +162,22 @@ export class MapaeEngine {
   private readonly policyHooks?: PaymentPolicyHooks;
   private dirty = false;
   private inFlightPayments = 0;
+  private readonly passVaultSecretOverride?: string;
 
-  constructor(hsp: HspAdapter, initialState?: MapaeEngineState, policyHooks?: PaymentPolicyHooks) {
+  constructor(
+    hsp: HspAdapter,
+    initialState?: MapaeEngineState,
+    policyHooks?: PaymentPolicyHooks,
+    options?: MapaeEngineOptions,
+  ) {
     this.hsp = hsp;
     this.policyHooks = policyHooks;
+    this.passVaultSecretOverride = options?.passVaultSecret;
     this.state = initialState ?? createEmptyState();
+    this.normalizeState();
+  }
+
+  private normalizeState(): void {
     if (!this.state.ownerSessionToken) {
       this.state.ownerSessionToken = `own_${randomHex(16)}`;
     }
@@ -135,6 +190,53 @@ export class MapaeEngine {
     if (!Number.isFinite(this.state.revision)) {
       this.state.revision = 1;
     }
+    if (!this.state.passSalts) {
+      this.state.passSalts = {};
+    }
+    if (!this.passVaultSecretOverride && !this.state.passVaultSeed) {
+      this.state.passVaultSeed = `pvs_${randomHex(32)}`;
+    }
+    // Backfill disposable pass vault fields on legacy / seeded records (no revision bump: derived data only)
+    for (const m of Object.values(this.state.mapaes)) {
+      if (!m.disposablePassAddress) {
+        m.disposablePassAddress = this.derivePassAddress(this.state.passSalts[m.mandateId] ?? m.mandateId);
+      }
+      if (!m.sweepStatus) {
+        m.sweepStatus = sweepStatusFor(m.status);
+        if (m.sweepStatus !== 'active' && m.sweptAmountKrw === undefined) {
+          m.sweptAmountKrw = Math.max(0, m.budgetKrw - m.spentKrw);
+        }
+      }
+    }
+  }
+
+  private derivePassAddress(salt: string): string {
+    const secret = this.passVaultSecretOverride ?? this.state.passVaultSeed ?? 'mapae-ephemeral';
+    return deriveDisposablePassAddress(secret, salt);
+  }
+
+  /** Derive a fresh disposable pass address for a salt (e.g. a CIBA requestId). Key never leaves this process. */
+  previewDisposablePassAddress(salt: string): string {
+    return this.derivePassAddress(salt);
+  }
+
+  isKnownProxyToken(proxyToken: string): boolean {
+    return Object.prototype.hasOwnProperty.call(this.state.tokenToMandate, proxyToken);
+  }
+
+  hasQuote(orderId: string): boolean {
+    return Boolean(this.state.quotes[orderId]);
+  }
+
+  getQuote(orderId: string): HspQuote | undefined {
+    return this.state.quotes[orderId];
+  }
+
+  /** Import a server-authoritative quote replicated via the Global Coordinator quoteIndex (never agent input). */
+  importQuote(quote: HspQuote): void {
+    if (this.state.quotes[quote.orderId]) return;
+    this.state.quotes[quote.orderId] = { ...quote };
+    this.markDirty();
   }
 
   snapshot(): MapaeEngineState {
@@ -150,7 +252,13 @@ export class MapaeEngine {
       throw new Error('OPERATION_IN_FLIGHT');
     }
     const nextRev = this.state.revision + 1;
-    this.state = { ...nextState, revision: nextRev };
+    const prevSeed = this.state.passVaultSeed;
+    this.state = {
+      ...nextState,
+      revision: nextRev,
+      ...(prevSeed && !nextState.passVaultSeed ? { passVaultSeed: prevSeed } : {}),
+    };
+    this.normalizeState();
     this.dirty = true;
   }
 
@@ -205,7 +313,17 @@ export class MapaeEngine {
     this.markDirty();
   }
 
-  requestMapae(req: MapaeIssueRequest): MapaePublicView {
+  requestMapae(req: MapaeIssueRequest | ApprovedIssueParams): MapaePublicView {
+    return toPublicMapaeView(this.createPendingRecord(req));
+  }
+
+  private createPendingRecord(req: MapaeIssueRequest | ApprovedIssueParams): MapaeRecord {
+    const extra = req as ApprovedIssueParams;
+    const hskIssueTxHash = normalizeOptionalTxHash(extra.hskIssueTxHash);
+    const ownerWalletAddress = normalizeOptionalAddress(extra.ownerWalletAddress);
+    if (extra.disposablePassAddress !== undefined && extra.disposablePassAddress !== null) {
+      if (!EVM_ADDRESS_RE.test(extra.disposablePassAddress)) throw new Error('INVALID_DISPOSABLE_PASS_ADDRESS');
+    }
     const budgetKrw = assertPositiveSafeInt(req.budgetKrw, 'INVALID_BUDGET_KRW');
     const ttlHours = req.ttlHours !== undefined ? assertPositiveSafeInt(req.ttlHours, 'INVALID_TTL') : 12;
     const driftThresholdBps =
@@ -220,6 +338,7 @@ export class MapaeEngine {
         ? req.allowedCategories
         : [req.category, 'review_api'];
 
+    const passSalt = extra.passSalt ?? mandateId;
     const record: MapaeRecord = {
       mandateId,
       proxyToken: null,
@@ -242,16 +361,47 @@ export class MapaeEngine {
       ccipStatus: 'none',
       hskTxHash: null,
       merkleRoot: null,
+      disposablePassAddress: extra.disposablePassAddress ?? this.derivePassAddress(passSalt),
+      requestId: extra.requestId ?? null,
+      hskIssueTxHash,
+      ownerWalletAddress,
+      sweepStatus: 'active',
     };
 
     this.state.mapaes[mandateId] = record;
+    this.state.passSalts![mandateId] = passSalt;
     this.logEvent(
       'assistant',
       `${req.assistantName} 마패 발급 요청`,
       `${req.task} · 말 ${horseGrade}필 · 한도 ₩${budgetKrw.toLocaleString('ko-KR')}`,
       'ok',
     );
-    return toPublicMapaeView(record);
+    return record;
+  }
+
+  /**
+   * CIBA out-of-band approval: create + approve a mandate in THIS (owner's) workspace in one atomic step.
+   * Returns the raw record (with proxyToken) for internal use only — callers must never echo it to browsers.
+   */
+  issueApprovedMandate(params: ApprovedIssueParams): MapaeRecord {
+    const pending = this.createPendingRecord(params);
+    return this.approveMapae(this.state.ownerSessionToken, pending.mandateId);
+  }
+
+  /** Attach CIBA / 1-time wallet anchoring metadata to an existing mandate (owner-side). */
+  attachPassMetadata(
+    mandateId: string,
+    meta: { requestId?: string | null; hskIssueTxHash?: unknown; ownerWalletAddress?: unknown },
+  ): MapaeRecord {
+    const m = this.state.mapaes[mandateId];
+    if (!m) throw new Error('MAPAE_NOT_FOUND');
+    if (meta.requestId !== undefined) m.requestId = meta.requestId;
+    const tx = normalizeOptionalTxHash(meta.hskIssueTxHash);
+    if (tx) m.hskIssueTxHash = tx;
+    const addr = normalizeOptionalAddress(meta.ownerWalletAddress);
+    if (addr) m.ownerWalletAddress = addr;
+    this.markDirty();
+    return m;
   }
 
   /**
@@ -421,9 +571,15 @@ export class MapaeEngine {
       ccipStatus: 'none',
       hskTxHash: deterministicBytes32(`hsk-delegate:${parentMandateId}:${childId}`),
       merkleRoot: null,
+      disposablePassAddress: this.derivePassAddress(childId),
+      requestId: null,
+      hskIssueTxHash: null,
+      ownerWalletAddress: parent.ownerWalletAddress ?? null,
+      sweepStatus: 'active',
     };
 
     this.state.mapaes[childId] = child;
+    this.state.passSalts![childId] = childId;
     this.state.tokenToMandate[proxyToken] = childId;
     this.markDirty();
     this.logEvent(
@@ -457,6 +613,10 @@ export class MapaeEngine {
       amountKrw: item.amountKrw,
       payTo: merchant.payTo,
     });
+
+    if (this.hsp.mode === 'SANDBOX' && item.liveSurgeAmountKrw) {
+      quote.liveMerchantAmountKrw = item.liveSurgeAmountKrw;
+    }
 
     this.state.quotes[quote.orderId] = quote;
     this.markDirty();
@@ -492,7 +652,12 @@ export class MapaeEngine {
     orderId: string;
     proxyToken: string;
     driftApprovalId?: string;
+    idempotencyKey?: string;
   }): Promise<PaymentReceipt> {
+    const normalizedIdempotencyKey =
+      typeof params.idempotencyKey === 'string' && params.idempotencyKey.trim().length > 0
+        ? params.idempotencyKey.trim().slice(0, 128)
+        : undefined;
     const mandateId = this.state.tokenToMandate[params.proxyToken];
     if (!mandateId) throw new Error('INVALID_PROXY_TOKEN');
     const m = this.state.mapaes[mandateId];
@@ -555,16 +720,15 @@ export class MapaeEngine {
     }
 
     // 2. Revocation & closed check across ancestor chain AND CCIP mirror
-    if (
-      chain.some(
-        (node) =>
-          node.status === 'revoked' ||
-          node.status === 'closed' ||
-          Boolean(this.state.revokedOnMirror[node.mandateId]),
-      )
-    ) {
-      const reason = 'MandateRevokedOnHSK · blocked on mirror';
-      this.logEvent('hsk_ccip', '회수 마패 결제 차단', reason, 'blocked');
+    const closedNode = chain.find((node) => node.status === 'closed');
+    const revokedNode = chain.find(
+      (node) => node.status === 'revoked' || Boolean(this.state.revokedOnMirror[node.mandateId]),
+    );
+    if (revokedNode || closedNode) {
+      const reason = revokedNode
+        ? 'MandateRevokedOnHSK · blocked on mirror'
+        : 'MandateClosed · spending authority sealed';
+      this.logEvent('hsk_ccip', revokedNode ? '회수 마패 결제 차단' : '종료 마패 결제 차단', reason, 'blocked');
       return makeBlockedReceipt('blocked_revoked', reason);
     }
 
@@ -575,7 +739,19 @@ export class MapaeEngine {
       return makeBlockedReceipt('blocked_scope', reason);
     }
 
-    // 4. Global order replay & pending reconciliation check
+    // 4. Strict idempotent retry recovery (same mandateId + orderId + idempotencyKey) & global order replay guard
+    if (normalizedIdempotencyKey) {
+      const priorSettled = this.state.receipts.find(
+        (r) =>
+          r.mandateId === mandateId &&
+          r.orderId === quote.orderId &&
+          r.idempotencyKey === normalizedIdempotencyKey &&
+          (r.decision === 'settled' || r.decision === 'auto_settled'),
+      );
+      if (priorSettled) {
+        return { ...priorSettled, idempotentReplay: true };
+      }
+    }
     if (this.state.consumedOrders[quote.orderId] || this.state.pendingReconciliations[quote.orderId]) {
       const reason = `OrderAlreadyConsumed · duplicate order ${quote.orderId}`;
       this.logEvent('hsk_ccip', '중복 주문 차단', reason, 'blocked');
@@ -784,6 +960,7 @@ export class MapaeEngine {
       eip712Digest: exec.eip712Digest,
       settlementTxHash: exec.settlementTxHash,
       hskAnchorTxHash: exec.hskAnchorTxHash,
+      ...(normalizedIdempotencyKey ? { idempotencyKey: normalizedIdempotencyKey } : {}),
       createdAt: new Date().toISOString(),
       microFoldable,
     };
@@ -841,6 +1018,8 @@ export class MapaeEngine {
     );
     m.status = 'closed';
     m.merkleRoot = merkleRoot;
+    m.sweepStatus = 'swept_to_owner';
+    m.sweptAmountKrw = Math.max(0, m.budgetKrw - m.spentKrw);
     this.markDirty();
 
     this.logEvent(
@@ -875,8 +1054,13 @@ export class MapaeEngine {
 
       const node = this.state.mapaes[currentId];
       if (!node) continue;
+      const wasSealed = node.status === 'closed' || node.status === 'revoked';
       node.status = 'revoked';
       node.revokedAt = nowIso;
+      if (!wasSealed) {
+        node.sweepStatus = 'revoked_swept';
+        node.sweptAmountKrw = Math.max(0, node.budgetKrw - node.spentKrw);
+      }
       node.ccipMessageId = ccipMessageId;
       node.ccipStatus = this.hsp.mode === 'LIVE' ? 'dispatched' : 'propagated';
       this.state.revokedOnMirror[currentId] = ccipMessageId;

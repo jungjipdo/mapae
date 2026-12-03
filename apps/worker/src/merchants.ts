@@ -9,6 +9,7 @@ export interface DemoMerchant {
     sku: string;
     title: string;
     amountKrw: number;
+    liveSurgeAmountKrw?: number;
     microFoldable: boolean;
   }>;
 }
@@ -32,6 +33,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     payTo: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
     items: [
       { sku: 'hc-mist-400', title: 'HomeCraft Low-Noise Humidifier 4.2L', amountKrw: 139_000, microFoldable: false },
+      { sku: 'hc-mist-400-surge', title: 'HomeCraft Low-Noise Humidifier 4.2L (Surge Demo)', amountKrw: 139_000, liveSurgeAmountKrw: 155_000, microFoldable: false },
       { sku: 'hc-filter-2p', title: 'Replacement Filter 2-Pack', amountKrw: 32_000, microFoldable: false },
     ],
   },

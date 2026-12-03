@@ -10,7 +10,7 @@ routes = [
 directory = "../web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/mcp", "/merchants/*", "/plugin/*", "/.well-known/*"]
+run_worker_first = ["/api/*", "/mcp", "/mcp/*", "/oauth/*", "/merchants/*", "/plugin/*", "/.well-known/*"]
 
 [vars]
 MAPAE_NETWORK = "mainnet"

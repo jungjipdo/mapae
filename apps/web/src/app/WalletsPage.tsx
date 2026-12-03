@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link2, Plus, X } from 'lucide-react';
+import { Link2, Plus, ShieldCheck, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
-import type { WalletAccount, WorkspaceSnapshot } from '../domain/types';
-import { formatUsd, useI18n } from '../i18n';
-import { Sparkline, StatusChip } from '../ui';
+import type { MandateItem, WalletAccount, WorkspaceSnapshot } from '../domain/types';
+import { formatUsd, localizeDynamicText, useI18n } from '../i18n';
+import { AssistantLogo, Sparkline, StatusChip } from '../ui';
 import type { SnapshotMutation } from './AppShell';
+import { CopyButton, passSealState, PassStatusChip, releasedCapUsd } from './passKit';
 
 interface WalletsPageProps {
   snapshot: WorkspaceSnapshot;
@@ -15,6 +16,7 @@ interface WalletsPageProps {
 const count = (value: number) => value.toLocaleString('en-US');
 const walletColumns = 'xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.45fr)_6.25rem]';
 const railColumns = 'xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.53fr)_minmax(0,0.75fr)_minmax(0,0.6fr)_5.5rem_7rem]';
+const passColumns = 'xl:grid-cols-[minmax(0,1.5fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.1fr)]';
 const actionClass = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-card px-3.5 text-[14px] font-medium whitespace-nowrap hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
 
 function chainLabel({ chainName, chainId }: WalletAccount): string {
@@ -94,6 +96,66 @@ function TopUpDialog({
   );
 }
 
+function ScopedPassesSection({ mandates }: { mandates: MandateItem[] }) {
+  const { locale, t } = useI18n();
+  const passes = [...mandates].sort((a, b) => {
+    const rank = (m: MandateItem) => (passSealState(m) === 'active' ? 0 : passSealState(m) === 'pending' ? 1 : 2);
+    return rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt);
+  });
+  return (
+    <section aria-labelledby="scoped-passes" data-testid="scoped-passes" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
+      <header className="border-b border-line px-4 py-3.5">
+        <h2 id="scoped-passes" className="text-[16px] font-semibold">{t.v2.passes.title}</h2>
+        <p className="mt-1 flex items-start gap-1.5 text-[13.5px] leading-relaxed text-ink-2">
+          <ShieldCheck size={15} strokeWidth={1.75} className="mt-0.5 shrink-0 text-money" aria-hidden="true" />
+          {t.v2.passes.note}
+        </p>
+      </header>
+      <div className={`hidden gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid ${passColumns}`}>
+        <span>{t.v2.passes.pass}</span><span>{t.v2.passes.assistant}</span><span className="text-right">{t.v2.passes.spentCap}</span><span className="text-right">{t.v2.passes.remaining}</span><span>{t.v2.passes.status}</span>
+      </div>
+      <ul className="max-h-[26rem] divide-y divide-line overflow-y-auto">
+        {passes.map((m) => {
+          const state = passSealState(m);
+          const remaining = state === 'active' || state === 'pending' ? Math.max(0, m.capUsd - m.spentUsd - m.reservedUsd) : 0;
+          return (
+            <li key={m.id} className={`grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2 p-4 xl:items-center ${passColumns}`}>
+              <div className="min-w-0">
+                {m.disposablePassAddress ? (
+                  <span className="flex min-w-0 items-center gap-1">
+                    <code className="min-w-0 font-mono text-[13px] wrap-anywhere text-ink" data-pass-address={m.disposablePassAddress}>{m.disposablePassAddress}</code>
+                    <CopyButton text={m.disposablePassAddress} compact />
+                  </span>
+                ) : (
+                  <span className="text-[13px] text-muted">{state === 'pending' ? t.v2.passes.noAddress : '—'}</span>
+                )}
+                <div className="mt-0.5 truncate text-[13px] text-muted">{localizeDynamicText(m.mission, locale)}</div>
+              </div>
+              <div className="order-3 flex min-w-0 items-center gap-1.5 text-[14px] xl:order-none">
+                <AssistantLogo name={m.assistantName} size={20} />
+                <span className="truncate">{m.assistantName}</span>
+              </div>
+              <div className="order-2 tnum text-right text-[14px] xl:order-none">
+                <span className="font-medium text-ink">{formatUsd(m.spentUsd)}</span>
+                <span className="text-muted"> / {formatUsd(m.capUsd)}</span>
+              </div>
+              <div className="order-4 tnum text-right text-[14px] xl:order-none">
+                <span className="mr-1 text-[13px] text-muted xl:sr-only">{t.v2.passes.remaining}</span>
+                <span className={remaining > 0 ? 'font-medium text-money' : 'text-muted'}>{formatUsd(remaining)}</span>
+                {(state === 'sealed' || state === 'revoked') && (
+                  <span className="block text-[12px] text-muted">{t.v2.mandate.sealed(formatUsd(releasedCapUsd(m)))}</span>
+                )}
+              </div>
+              <div className="order-5 col-span-2 min-w-0 xl:order-none xl:col-span-1"><PassStatusChip mandate={m} /></div>
+            </li>
+          );
+        })}
+        {passes.length === 0 && <li className="px-4 py-10 text-center text-[15px] text-muted">{t.v2.passes.empty}</li>}
+      </ul>
+    </section>
+  );
+}
+
 export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
   const { t } = useI18n();
   const [topUpId, setTopUpId] = useState<string | null>(null);
@@ -129,6 +191,8 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
           </div>
         ))}
       </dl>
+
+      <ScopedPassesSection mandates={snapshot.mandates} />
 
       <section aria-labelledby="connected-wallets" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
         <h2 id="connected-wallets" className="border-b border-line px-4 py-3.5 text-[16px] font-semibold">{t.wallets.connectedWallets}</h2>

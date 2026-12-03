@@ -1,5 +1,5 @@
-const CACHE_NAME = 'mapae-shell-v2';
-const BYPASS_PREFIXES = ['/api/', '/mcp', '/merchants/', '/plugin/', '/.well-known/'];
+const CACHE_NAME = 'mapae-shell-v3';
+const BYPASS_PREFIXES = ['/api/', '/mcp', '/oauth/', '/merchants/', '/plugin/', '/.well-known/'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

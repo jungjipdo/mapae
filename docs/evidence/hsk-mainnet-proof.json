@@ -1,0 +1,21 @@
+{
+  "verifiedAt": "2026-12-03T04:56:49.303Z",
+  "chainId": 177,
+  "network": "HashKey Chain Mainnet",
+  "explorer": "https://hsk.blockscout.com",
+  "registryAddress": "0x3a8460060904Fe4009C8dFde18D6F1c95Ab1e3D3",
+  "deployer": "0xAb2B8098407E96D923BC2f4C967Fcbaf34063098",
+  "merchantPayee": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+  "mandateId": "0xa474db08121811ef1269cdf4f3eb0691b67fd41e892febfe1cfd907102fdd791",
+  "capMicros": "250000",
+  "issueTx": "0xf8ffcf5d94fb95727dfd608dbce36fd8aa42099a7b158f260641e9e1d802137e",
+  "consumeTx": "0x4c419a21a2c00e3248e8fef21614aeb0bb98fb3c1480537cba90685923154376",
+  "overCapRevertProof": "0xfd0c285600000000000000000000000000000000000000000000000000000000000186a00000000000000000000000000000000000000000000000000000000000030d40000000000000000000000000000000000000000000000000000000000003d090 (ExceedsMapaeCap(100000,200000,250000))",
+  "merkleRoot": "0x26fdaa4c23f0d5681d887ef0be864b10c7eca36b06b9802727a87c6890d9a02e",
+  "anchoredHspRef": "hsp:sepolia:flow:22d3fc81-35c4-4325-85c8-116dc5f4ed80",
+  "anchorReceiptsTx": "0x8d2a9b4ff1d667f97d6d8950da365a31bd01c3b98ac1ca4839b65cfb04a3498f",
+  "receiptBatchCount": 1,
+  "revokeTx": "0x1cf69362aa170efcf1ab20e7d008b169f347fb5a062f254f21e8fa37ca27b41e",
+  "isEffectiveActiveAfterRevoke": false,
+  "postRevokeRevertProof": "Error: server returned an error response: error code 3: execution reverted, data: \"0x0b895647a474db08121811ef1269cdf4f3eb0691b67fd41e892febfe1cfd907102fdd791\""
+}

@@ -7,10 +7,11 @@
 *Task-scoped payment mandates, isolated 7-step HSP settlement, and Chainlink CCIP cross-chain kill-switch controls for commercial AI assistants on **HashKey Chain**.*
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-mapae.web--three.net-0d7a54?style=for-the-badge)](https://mapae.web-three.net)
+[![Judge Guide](https://img.shields.io/badge/60s%20Judge%20Guide-JUDGES.md-2f5bea?style=for-the-badge)](./JUDGES.md)
+[![Proof Ledger](https://img.shields.io/badge/DC--0%20Correlated%20Proof-PROOF.md-0d7a54?style=for-the-badge)](./PROOF.md)
 [![Watch Demo Video](https://img.shields.io/badge/Demo%20Video-2m%2042s%201080p-e5484d?style=for-the-badge)](https://github.com/jungjipdo/mapae/releases/download/v1.0.0/mapae-hackathon-demo.mp4)
 [![HashKey Mainnet 177](https://img.shields.io/badge/HashKey%20Mainnet%20177-Verified-2f5bea?style=for-the-badge)](https://hsk.blockscout.com/address/0x3a8460060904fe4009c8dfde18d6f1c95ab1e3d3)
-[![HSP QA Live](https://img.shields.io/badge/HSP%20QA%20Gateway-payment--safe%20Verified-0d7a54?style=for-the-badge)](https://eth-sepolia.blockscout.com/tx/0x424e967d30f7148c6877d54ca981f3d3003304e84523ea3a608da4c5411d247f)
-[![MCP 2025-03-26](https://img.shields.io/badge/MCP-2025--03--26%20Streamable%20HTTP-101216?style=for-the-badge)](https://mapae.web-three.net/mcp)
+[![MCP OAuth 2.1](https://img.shields.io/badge/MCP-2025--03--26%20%2B%20OAuth%202.1-101216?style=for-the-badge)](https://mapae.web-three.net/mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-666973?style=for-the-badge)](./LICENSE)
 
 <br />
@@ -48,27 +49,31 @@
 
 ---
 
-## Live Production Endpoints
+## Live Production Endpoints (V2 — 24/7 Cloud AI Disposable Pass & OAuth 2.1)
+
+> **Judge Quick Start**: Read [`JUDGES.md`](./JUDGES.md) (60-second verification), [`PROOF.md`](./PROOF.md) (complete on-chain + Official HSP QA proof ledger), [`docs/PRODUCT_FEATURES.md`](./docs/PRODUCT_FEATURES.md) (full feature catalog), and [`docs/V2_PRODUCTION_PLAN.md`](./docs/V2_PRODUCTION_PLAN.md) (`DC-0..DC-12` completion checklist). Verify all 6 live on-chain & HSP proofs with zero private keys: `node scripts/verify-proofs.mjs`.
 
 | Surface | Live URL | Description |
 |---|---|---|
 | **Web & Installable PWA** | https://mapae.web-three.net | Interactive landing, 4-step walkthrough, EN/KO, Light/Dark |
-| **Owner Console App** | https://mapae.web-three.net/app | 5-view treasury console (Overview, Activity, Mandates, Wallets & Rails, Assistants & MCP) |
-| **Remote Streamable HTTP MCP** | https://mapae.web-three.net/mcp | 5 standard JSON-RPC 2.0 payment tools (single + batch) |
-| **Agent Skill (`SKILL.md`)** | https://mapae.web-three.net/plugin/SKILL.md | Drop-in agent skill specification |
-| **Plugin Manifest & OpenAPI 3.1** | https://mapae.web-three.net/plugin/manifest.json | Machine-readable manifest + [OpenAPI 3.1 Spec](https://mapae.web-three.net/plugin/openapi.json) + [Well-Known](https://mapae.web-three.net/.well-known/ai-plugin.json) |
-| **Browser Checkout Merchant** | https://mapae.web-three.net/merchants/homecraft/checkout | `"Pay with Mapae"` checkout for browser agents |
+| **Owner Console App (0-Click)** | https://mapae.web-three.net/app | 5-view console + **Live Verified Proof Inspector** + 1-Time Scoped Spending Authority Passes |
+| **Remote Streamable HTTP MCP** | https://mapae.web-three.net/mcp | 6 standard JSON-RPC 2.0 payment tools (`mapae_request`, `mapae_poll_approval`, `mapae_quote`, `mapae_pay`, `mapae_status`, `mapae_close`) with global coordinator routing |
+| **OAuth 2.1 + PKCE (`S256`) MCP** | https://mapae.web-three.net/mcp/oauth | Spec-compliant MCP Auth (`RFC 9728` / `RFC 8414` / `RFC 7591` DCR / `RFC 8707` / refresh rotation) |
+| **Mobile Out-of-Band Approval** | `https://mapae.web-three.net/approve/:requestId` | 1-Tap Pass Issuance + optional 1-Time EIP-6963 Wallet Anchor (`HSK Mainnet 177`, auto-disconnects) + `/approve/drift/:driftId` |
+| **Cross-Device Pairing & SIWE** | `https://mapae.web-three.net/pair/:code` | Single-use 10-min QR pairing + 1-Time EIP-4361 Wallet SIWE sync |
+| **Agent Skill & OpenAPI 3.1** | https://mapae.web-three.net/plugin/SKILL.md | Drop-in skill + [Manifest](https://mapae.web-three.net/plugin/manifest.json) + [OpenAPI 3.1](https://mapae.web-three.net/plugin/openapi.json) + [Well-Known](https://mapae.web-three.net/.well-known/ai-plugin.json) |
 
-## Verified On-Chain Smart Contracts & Live Official HSP QA Settlement
+## Verified On-Chain Smart Contracts & DC-0 Single-Order Correlated Proof
 
 | Layer / Contract | Network | Verified Address / Flow ID | Live On-Chain Proof |
 |---|---|---|---|
-| **Official HSP QA Gateway** (`mcp-qa.hashkeymerchant.com`) | **Ethereum Sepolia (`11155111`)** · Circle USDC (`eip3009`) | Flow [`22d3fc81-35c4-4325-85c8-116dc5f4ed80`](https://merchant-qa.hashkeymerchant.com/api/v1/payment/flow/22d3fc81-35c4-4325-85c8-116dc5f4ed80) · `MAPAE` (`attribution_verified: true`) | [`payment-safe` Tx (`0.050006 USDC`)](https://eth-sepolia.blockscout.com/tx/0x424e967d30f7148c6877d54ca981f3d3003304e84523ea3a608da4c5411d247f) · [Proof JSON](./docs/evidence/live-hsp-qa-proof.json) |
-| **`MapaeRegistry.sol`** | **HashKey Chain Mainnet (`177`)** | [`0x3a8460060904Fe4009C8dFde18D6F1c95Ab1e3D3`](https://hsk.blockscout.com/address/0x3a8460060904fe4009c8dfde18d6f1c95ab1e3d3) | [Deploy](https://hsk.blockscout.com/tx/0xa385d20e92e4e0367359f55cbf59d5db3fa329e30953cd69c14e117c55c2db63) · [`issue()`](https://hsk.blockscout.com/tx/0x225eb375804de87d765ed82ccb2181244f8f38336dfad91e501f225439ddca42) · [`consume()`](https://hsk.blockscout.com/tx/0x8b9ea440876e38a44b1f94ed29ef9bed38efc378b7912c2994a366ba78651c24) |
+| **DC-0 Single-Order Correlated Proof** | **HSK Mainnet (`177`) ↔ Official HSP QA (`Sepolia`)** | Mandate `0x70ea28b9…ffce2` ↔ Flow [`3315c4c9-2677-43f9-b250-e874088acd3f`](https://merchant-qa.hashkeymerchant.com/api/v1/payment/flow/3315c4c9-2677-43f9-b250-e874088acd3f) (`MAPAE`, `attribution_verified: true`) | Exact `100,021` micro-USDC (`$0.100021`, `+25%` drift approved): Sepolia [`0x974d55f8…ba959`](https://eth-sepolia.blockscout.com/tx/0x974d55f8e6408607fd1dae553992c38190ba2dd5b725fdbddce6bd5d01bba959) ↔ HSK [`issue`](https://hsk.blockscout.com/tx/0xc08ebda340390803beba3f7550ed42730b8ce04aa77798929492a1a3e81859da) · [`consume(100021)`](https://hsk.blockscout.com/tx/0x7603eb46eb2dc36fcdd5dbbea30ff4316c445bc5bc4e83131f6a4f2a2758f9e9) · [`anchorReceipts`](https://hsk.blockscout.com/tx/0x628bf479e34d13ed939c2ad447743cd8c6fd22b60a08fff6cf20386d47e9d8a6) · [`revoke`](https://hsk.blockscout.com/tx/0x7227beae0c31bdf26691ed7fc07212f903732dfebadde9a3165cbb6839faf022) + 4 live reverts ([`correlated-e2e-proof.json`](./docs/evidence/correlated-e2e-proof.json)) |
+| **Official HSP QA Gateway (`4/4 payment-safe`)** | **Ethereum Sepolia (`11155111`)** · Circle USDC (`eip3009`) | 4 live `MAPAE` settlements across 3 distinct payees (`0.100021`, `0.050006`, `0.080017`, `0.120025` USDC) | [`0x974d…a959`](https://eth-sepolia.blockscout.com/tx/0x974d55f8e6408607fd1dae553992c38190ba2dd5b725fdbddce6bd5d01bba959) · [`0x424e…247f`](https://eth-sepolia.blockscout.com/tx/0x424e967d30f7148c6877d54ca981f3d3003304e84523ea3a608da4c5411d247f) · [`0x5a7f…dd5f`](https://eth-sepolia.blockscout.com/tx/0x5a7f1d87e0b150d6fc76c123c76a0bc4c2716d724fb6aa559b4fb27c6e7fdd5f) · [`0x5d89…ae3b`](https://eth-sepolia.blockscout.com/tx/0x5d891c2c9fbdf7af1e184500d72175b14e471db00031dacf0c008b27a030ae3b) · [PROOF.md](./PROOF.md) |
+| **`MapaeRegistry.sol`** | **HashKey Chain Mainnet (`177`)** | [`0x3a8460060904Fe4009C8dFde18D6F1c95Ab1e3D3`](https://hsk.blockscout.com/address/0x3a8460060904fe4009c8dfde18d6f1c95ab1e3d3) (**`is_fully_verified: true`**) | [Deploy](https://hsk.blockscout.com/tx/0xa385d20e92e4e0367359f55cbf59d5db3fa329e30953cd69c14e117c55c2db63) · Full Guardrail Proof ([`hsk-mainnet-proof.json`](./docs/evidence/hsk-mainnet-proof.json)) |
 | **`MapaeRegistry.sol`** | **HashKey Chain Testnet (`133`)** | [`0x802e24b4663e25D3d8F00b5E76b577EDEDCE0318`](https://testnet-explorer.hskchain.net/address/0x802e24b4663e25d3d8f00b5e76b577ededce0318) | [Deploy](https://testnet-explorer.hskchain.net/tx/0xcc6546165c406964bd8880be5afb28d19a062e36c3c24d4e53ca3c3699d09cf8) · [`issue()`](https://testnet-explorer.hskchain.net/tx/0x0ba71ae56251cf7df62235bf72a934a9e5c27c46c83d4576cd0b85677cf84a7d) · [`consume()`](https://testnet-explorer.hskchain.net/tx/0x1e2b4e6ca6fe04b7570d54295debd396a52fbbe6344e1414570dd2031c1e194b) |
 | **`MapaeMirror.sol`** | **Ethereum Sepolia (`11155111`)** | [`0xC878F6ea160433129f6733AFD50F6fE3E1f43d3a`](https://eth-sepolia.blockscout.com/address/0xc878f6ea160433129f6733afd50f6fe3e1f43d3a) | [Deploy](https://eth-sepolia.blockscout.com/tx/0x275af8cfdc5597e4dd2387b79e73c48611a1f696cfd0a1e21630de1ae1527833) · [`setAllowedSourceRegistry()`](https://eth-sepolia.blockscout.com/tx/0xf430bac19840f534a214e634f8c84be769fb8d73c03123067c428b198df58219) |
 
-> **Runtime Transparency**: Mapae has completed **real end-to-end live settlement on HashKey's official HSP QA MCP server (`https://mcp-qa.hashkeymerchant.com/`)** (`payment-safe`, `attribution_verified: true`, `0.050006 USDC` on Sepolia via EIP-3009 — reproducible via `HSP_MERCHANT_NAME=MAPAE node scripts/run-live-hsp-qa.mjs`) alongside **Blockscout fully verified `MapaeRegistry.sol` on HashKey Chain Mainnet (`177`)** and **Chainlink CCIP `MapaeMirror.sol` on Sepolia (`11155111`)**. Because Cloudflare Workers egress IPs are dynamic (outside HSP QA's static IP allowlist), the hosted public console (`https://mapae.web-three.net`) runs `HSP_MODE=SANDBOX` with **real `viem` EIP-712 cryptographic signing**, **per-visitor isolated Durable Objects (`MapaeSignerDO`)**, and live **Streamable HTTP MCP** verified across **Claude**, **ChatGPT**, **Grok**, **Claude Code**, and **Codex**.
+> **Runtime Transparency & Non-Custodial Authority Model**: Mapae has completed **4 real live settlements on HashKey's official HSP QA MCP server (`https://mcp-qa.hashkeymerchant.com/`)** (including the **DC-0 single-order correlated run** linking Sepolia `100,021` micro-USDC directly to HSK Mainnet `177` `MapaeRegistry.consume(100021)` + all 4 live custom-error reverts) — independently verifiable with `node scripts/verify-proofs.mjs`. Because Cloudflare Workers egress IPs are dynamic (outside HSP QA's static IP allowlist), the hosted interactive console (`https://mapae.web-three.net`) transparently displays a **Sandbox Interactive Console** badge with an inline **Live Verified Proof Inspector**, running **real `viem` EIP-712 signing**, **per-visitor isolated Durable Objects (`MapaeSignerDO`)**, **non-custodial 1-time scoped spending authority passes** (closing/revoking seals remaining spending authority and releases atomic reservations), **CIBA out-of-band mobile approval**, and **OAuth 2.1 + PKCE `S256`**.
 
 ---
 
@@ -242,15 +247,16 @@ cp .env.example .env
 
 | Verification Suite | Status | Coverage |
 |---|---|---|
+| **Independent On-Chain & Official HSP QA Verifier** (`node scripts/verify-proofs.mjs`) | **6 / 6 PASS** | Live HSK Mainnet `177` + **DC-0 single-order correlated proof (`spent === 100021 === Sepolia tokenTotalRaw`)** + 4 live Official HSP QA `payment-finalized` flows + 6 MCP tools + RFC 9728 OAuth 2.1 |
 | **Foundry Smart Contracts** (`forge test -vv`) | **7 / 7 PASS** | Caps, Merkle allowlists, delegation replay, ERC-165 CCIP mirror, spoofed-router rejection, non-payable pull refunds |
-| **Local Anvil Live EVM** (`verify-anvil-live.sh`) | **7 / 7 PASS** | Signed txs on `chainId 133`, exact selectors (`ExceedsMapaeCap`, `MandateRevokedOnHSK`, `SourceSenderNotAllowed`), on-chain `batchCount=1` |
-| **Worker Engine & Security** (`vitest run`) | **5 / 5 PASS** | Full lifecycle, shared-wallet atomic concurrency race, `mapae_owner` vs `?ws=` `401`, strict CORS, 2-step HTTP 402 idempotency, CSV formula guard |
-| **`mapae-mcp` Stdio Shim** (`node --test`) | **4 / 4 PASS** | Single & batch JSON-RPC relay, `204` notification silence, multi-event SSE parsing |
-| **Live HTTPS Production E2E** (`verify-live.mjs`) | **9 / 9 PASS** | Verified directly on `https://mapae.web-three.net` (multi-tenant DO isolation, stdio→HTTPS MCP, 7-step EIP-712) |
-| **Real Chrome Browser E2E** (`verify-browser-e2e.mjs`) | **10 / 10 PASS** | Real clicks, reload persistence, 2-browser visitor isolation, `⌘K`, mobile 400px PWA + `/sw.js`, **0 console/page errors** |
-| **Visual & Copy QA** (`qa-shots.mjs`) | **23 / 23 PASS** | `1440px`/`125%`/`150%`/`400px`, EN/KO, Light/Dark — 0 overflow, 0 inner scrollbars, 0 forbidden copy |
+| **Worker Engine, CIBA & OAuth 2.1** (`vitest run`) | **11 / 11 PASS** | Full lifecycle, CIBA global routing, idempotent `mapae_pay` retry & post-close rejection, OAuth 2.1 PKCE `S256` + refresh family reuse revocation, cross-device `/pair`, full EIP-4361 SIWE, LIVE fail-closed hardening |
+| **`mapae-mcp` Stdio Shim** (`node --test`) | **4 / 4 PASS** | Single & batch JSON-RPC relay, `202` notification silence, multi-event SSE parsing |
+| **Live HTTPS Production E2E** (`pnpm verify:live`) | **11 / 11 PASS** | Verified live on `https://mapae.web-three.net` (multi-tenant DO isolation, stdio→HTTPS MCP, CIBA, idempotent retry, post-close block, OAuth 2.1 PKCE + family revocation) |
+| **Real Chrome Browser E2E** (`pnpm verify:browser`) | **14 / 14 PASS** | 0-click console, Live Verified Proof Inspector, CIBA `/approve/:requestId` (1440px + 390px), cross-device QR `/pair/:code` (2 isolated contexts + `410` replay), unpaired drift `401` inline recovery, mobile PWA — **0 console/page errors** |
+| **Real Agent Resumption E2E** (`claude -p` & `codex exec`) | **2 / 2 PASS** | Live Claude Code & OpenAI Codex (`gpt-6.2-astra`) executed `mapae_request` → out-of-band approval → `mapae_poll_approval` → `mapae_quote` → `mapae_pay` (idempotent retry) → `mapae_close` → post-close block against `https://mapae.web-three.net/mcp` |
+| **Adversarial Security Audit** (`Claude Opus`) | **PASS (0 P0/P1)** | Full review & re-verification of OAuth 2.1, CIBA, coordinator, pairing, SIWE, LIVE guards, and V2 frontend |
 
-Full cryptographic digests, transaction hashes, and multi-model audit logs are documented in [`docs/VERIFICATION_EVIDENCE.md`](./docs/VERIFICATION_EVIDENCE.md).
+Full cryptographic digests, transaction hashes, and product feature catalogs are documented in [`PROOF.md`](./PROOF.md), [`JUDGES.md`](./JUDGES.md), [`docs/PRODUCT_FEATURES.md`](./docs/PRODUCT_FEATURES.md), and [`docs/V2_PRODUCTION_PLAN.md`](./docs/V2_PRODUCTION_PLAN.md).
 
 ---
 
