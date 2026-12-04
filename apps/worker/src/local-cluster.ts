@@ -11,6 +11,7 @@ import {
   derivePassVaultSecret,
   prepareWorkspaceStates,
   SANDBOX_FALLBACK_KEY,
+  type DepositTxVerifier,
   type IssueTxVerifier,
   type WorkspaceRuntime,
 } from './index.js';
@@ -24,6 +25,8 @@ export interface LocalClusterOptions {
   mode?: 'SANDBOX' | 'LIVE';
   /** Owner issue-tx verifier. Defaults to an offline stub returning false (tests never hit a real RPC). */
   issueTxVerifier?: IssueTxVerifier;
+  /** Owner USDC deposit-tx verifier. Defaults to an offline stub returning unverified (tests never hit a real RPC). */
+  depositTxVerifier?: DepositTxVerifier;
 }
 
 export interface LocalMapaeCluster {
@@ -49,6 +52,8 @@ export function createLocalMapaeCluster(options?: LocalClusterOptions): LocalMap
     allowPriceMutationHook: options?.allowPriceMutationHook ?? true,
     coordinator,
     issueTxVerifier: options?.issueTxVerifier ?? (async () => false),
+    depositTxVerifier:
+      options?.depositTxVerifier ?? (async () => ({ verified: false, amountUsd: 0, amountMicros: '0', from: '' })),
   };
 
   const getOrCreate = (workspaceId: string, bootstrapOwnerSecret?: string): WorkspaceRuntime => {

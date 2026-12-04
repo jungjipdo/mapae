@@ -96,6 +96,7 @@ export interface ApprovalRequestSummary {
   category: string;
   allowedCategories: string[];
   ttlHours: number;
+  driftThresholdBps?: number;
   disposablePassAddress: string;
   expiresAt: string;
   createdAt: string;

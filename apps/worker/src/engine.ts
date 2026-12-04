@@ -180,6 +180,14 @@ export function normalizeOptionalAddress(value: unknown): string | null {
   return value.toLowerCase();
 }
 
+export function assertDriftThresholdBps(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 50 || n > 5000) {
+    throw new Error('INVALID_DRIFT_THRESHOLD');
+  }
+  return Math.round(n);
+}
+
 /** Non-custodial authority lifecycle derived from the mandate status (no funds are ever moved). */
 export function authorityStatusFor(status: MapaeRecord['status']): MapaeAuthorityStatus {
   switch (status) {
@@ -416,6 +424,13 @@ export class MapaeEngine {
     return this.state.ownerSessionToken;
   }
 
+  rotateOwnerSessionToken(): string {
+    const next = `own_${randomHex(16)}`;
+    this.state.ownerSessionToken = next;
+    this.markDirty();
+    return next;
+  }
+
   verifyOwnerSession(token: string | undefined | null): void {
     if (!token || token !== this.state.ownerSessionToken) {
       throw new Error('OWNER_AUTH_REQUIRED');
@@ -470,7 +485,7 @@ export class MapaeEngine {
     const category = assertAllowedCategory(req.category);
     const allowedCategories = normalizeAllowedCategories(req.allowedCategories) ?? defaultAllowedCategories(category);
     const driftThresholdBps =
-      req.driftThresholdBps !== undefined ? assertPositiveSafeInt(req.driftThresholdBps, 'INVALID_DRIFT_BPS') : 500;
+      req.driftThresholdBps !== undefined ? assertDriftThresholdBps(req.driftThresholdBps) : 500;
 
     const now = Date.now();
     const mandateId = deterministicBytes32(`mapae:${req.assistantName}:${req.task}:${now}:${randomHex(8)}`);
@@ -564,6 +579,7 @@ export class MapaeEngine {
     overrideBudgetUsdcMicros?: string,
     overrideTtlHours?: number,
     overrideAllowedCategories?: string[],
+    overrideDriftThresholdBps?: number,
   ): MapaeRecord {
     this.verifyOwnerSession(ownerSessionToken);
     const m = this.state.mapaes[mandateId];
@@ -594,6 +610,9 @@ export class MapaeEngine {
           m.category = m.allowedCategories[0];
         }
       }
+    }
+    if (overrideDriftThresholdBps !== undefined) {
+      m.driftThresholdBps = assertDriftThresholdBps(overrideDriftThresholdBps);
     }
 
     const proxyToken = generateProxyToken();

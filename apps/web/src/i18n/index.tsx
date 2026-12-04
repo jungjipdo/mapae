@@ -204,7 +204,63 @@ const KO_COPY_MAP: Record<string, string> = {
   'Supplier Quotes · $90': '공급사 견적 · $90',
 };
 
+const KRW_PER_USDC = 1388.888888888889;
+
+function krwNumToUsdLabel(krwRaw: string): string {
+  const num = Number(krwRaw.replace(/,/g, ''));
+  if (!Number.isFinite(num)) return `$0.00`;
+  return formatUsd(num / KRW_PER_USDC);
+}
+
 export function localizeDynamicText(text: string, locale: Locale): string {
+  // Normalize engine KRW cap/drift/scope reasons into clean USD strings for BOTH en & ko
+  const capKrwMatch = /ExceedsMapaeCap\s*·\s*remaining\s*₩([\d,]+)\s*<\s*₩([\d,]+)/i.exec(text);
+  if (capKrwMatch) {
+    const remUsd = krwNumToUsdLabel(capKrwMatch[1]);
+    const reqUsd = krwNumToUsdLabel(capKrwMatch[2]);
+    return locale === 'ko'
+      ? `잔여 한도 초과로 서명 전 자동 차단 (잔여 ${remUsd} < 주문 ${reqUsd})`
+      : `Blocked before signing — exceeds remaining cap (${remUsd} left < ${reqUsd} order)`;
+  }
+  const driftMatch = /PriceDriftHeld\s*·\s*([+-]?\d+(?:\.\d+)?)%\s*(?:above quote|drift|over quote)?(?:\s*\(limit\s*±?(\d+(?:\.\d+)?)%\))?/i.exec(text);
+  if (driftMatch) {
+    const pct = driftMatch[1];
+    const limit = driftMatch[2];
+    if (locale === 'ko') {
+      return limit
+        ? `견적 대비 ${pct}% 가격 변동(허용폭 ±${limit}% 초과)으로 소유자 승인 대기 중`
+        : `견적 대비 ${pct}% 가격 변동으로 소유자 승인 대기 중`;
+    }
+    return limit
+      ? `Price changed ${pct}% vs quote (exceeds ±${limit}% guard) — awaiting owner approval`
+      : `Price changed ${pct}% vs quote — awaiting owner approval`;
+  }
+  if (/ScopeMismatch|CategoryNotAllowed/i.test(text)) {
+    return locale === 'ko'
+      ? '허용 카테고리 범위 외 상품이라 서명 전 자동 차단되었습니다'
+      : 'Blocked before signing — merchant category outside pass scope';
+  }
+  if (/MerchantNotInScope/i.test(text)) {
+    return locale === 'ko'
+      ? '허용 상점 목록에 없는 머천트라 서명 전 자동 차단되었습니다'
+      : 'Blocked before signing — merchant not in pass allowlist';
+  }
+  if (/InsufficientWalletBalance/i.test(text)) {
+    return locale === 'ko'
+      ? '연결된 Mapae 볼트 가용 잔액이 부족해 서명 전 차단되었습니다'
+      : 'Blocked before signing — insufficient available Mapae Vault balance';
+  }
+  if (/MandateRevoked|MandateClosed/i.test(text)) {
+    return locale === 'ko'
+      ? '이미 잠금(철회)되었거나 종료된 결제 패스입니다'
+      : 'Payment pass is already locked or closed';
+  }
+  if (/OrderAlreadyConsumed/i.test(text)) {
+    return locale === 'ko'
+      ? '이미 정산된 주문 번호(중복 결제 차단)'
+      : 'Order already settled (replay blocked)';
+  }
+
   if (locale === 'en') return text;
   if (KO_COPY_MAP[text]) return KO_COPY_MAP[text];
   if (text.endsWith(' (sandbox sample)')) {

@@ -35,6 +35,10 @@ export interface WalletAccount {
   asset: 'USDC' | 'USDT' | 'HSK';
   balanceUsd: number;
   reservedUsd: number;
+  verifiedOnchainDepositUsd?: number;
+  lastDepositTxHash?: string;
+  lastDepositChainId?: number;
+  lastDepositSender?: string;
   supportedRails: PaymentRailKind[];
   connected: boolean;
 }
@@ -130,6 +134,7 @@ export interface ApprovalRequestSummary {
   category: string;
   allowedCategories: string[];
   ttlHours: number;
+  driftThresholdBps?: number;
   disposablePassAddress: string;
   expiresAt: string;
   createdAt: string;

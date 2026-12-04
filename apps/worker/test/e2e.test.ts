@@ -77,7 +77,7 @@ describe('Mapae E2E — Hardened Commercial Assistant Payment Lifecycle', () => 
     });
     expect(unauthApprove.status).toBe(401);
 
-    // Owner 1-tap approval mints proxyToken ONCE and state endpoint MUST NOT leak it
+    // Owner 1-tap approval finalizes CIBA (never echoes raw mpt_ back to browser) -> MCP assistant pulls proxyToken via mapae_poll_approval
     const approveRes = await app.request(`/api/v1/mapae/${mandate.mandateId}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Mapae-Owner-Session': ownerSession },
@@ -85,9 +85,26 @@ describe('Mapae E2E — Hardened Commercial Assistant Payment Lifecycle', () => 
     });
     expect(approveRes.status).toBe(200);
     const approveJson = (await approveRes.json()) as any;
-    const proxyToken: string = approveJson.mapae.proxyToken;
-    expect(proxyToken.startsWith('mpt_')).toBe(true);
+    expect(approveJson.cibaDelivered).toBe(true);
+    expect(approveJson.mapae.proxyToken).toBeUndefined();
     expect(JSON.stringify(approveJson)).not.toContain(TEST_KEY.slice(2, 20));
+
+    const pollRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: {
+          name: 'mapae_poll_approval',
+          arguments: { requestId: mandate.requestId, pollToken: mandate.pollToken },
+        },
+      }),
+    });
+    expect(pollRes.status).toBe(200);
+    const proxyToken: string = ((await pollRes.json()) as any).result.structuredContent.proxyToken;
+    expect(proxyToken.startsWith('mpt_')).toBe(true);
 
     const stateText = await (await app.request('/api/v1/state')).text();
     expect(stateText).not.toContain(proxyToken);
@@ -2301,8 +2318,26 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(liveSampleRes.status).toBe(403);
   });
 
-  it('supports custom driftThresholdBps, in-app assistant-pay delegation, and on-chain wallet deposit binding', async () => {
-    const cluster = createLocalMapaeCluster({ origin: ORIGIN, registryAddress: REGISTRY });
+  it('supports custom driftThresholdBps, in-app assistant-pay delegation, verified on-chain USDC deposit, CIBA console approval, and credential rotation', async () => {
+    const validDepositHash = `0x${'ef'.repeat(32)}`;
+    const forgedDepositHash = `0x${'11'.repeat(32)}`;
+    const senderWallet = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8';
+    const seenScopeHashes: Array<string | null | undefined> = [];
+
+    const cluster = createLocalMapaeCluster({
+      origin: ORIGIN,
+      registryAddress: REGISTRY,
+      issueTxVerifier: async (args) => {
+        seenScopeHashes.push(args.expectedScopeHash);
+        return Boolean(args.expectedScopeHash && args.expectedScopeHash !== `0x${'0'.repeat(64)}`);
+      },
+      depositTxVerifier: async (args) => {
+        if (args.txHash === validDepositHash && args.chainId === 11155111) {
+          return { verified: true, amountUsd: 15.25, amountMicros: '15250000', from: senderWallet };
+        }
+        return { verified: false, amountUsd: 0, amountMicros: '0', from: '' };
+      },
+    });
     const owner = await bootstrapOwner(cluster);
 
     // 1. Reject out-of-range driftThresholdBps (< 50 or > 5000)
@@ -2314,25 +2349,105 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(badDrift.status).toBe(400);
     expect(((await badDrift.json()) as any).error).toBe('INVALID_DRIFT_THRESHOLD');
 
-    // 2. Real on-chain deposit proof binds ownerWalletAddress & credits vault balance
-    const senderWallet = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8';
-    const fundRes = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
+    // 2a. P0-1 + P1-1: Unverified/forged txHash is REJECTED (400), credits $0, and NEVER spoofs SIWE!
+    const beforeWallet = ((await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).json()) as any).workspace.wallets.find((w: any) => w.id === 'w-safe-hsk');
+    const forgedFund = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
-      body: JSON.stringify({
-        amountUsd: 120,
-        txHash: `0x${'ef'.repeat(32)}`,
-        chainId: 11155111,
-        asset: 'USDC',
-        senderAddress: senderWallet,
-      }),
+      body: JSON.stringify({ amountUsd: 99999, txHash: forgedDepositHash, chainId: 11155111, senderAddress: senderWallet }),
     });
-    expect(fundRes.status).toBe(200);
-    const fundJson = (await fundRes.json()) as any;
-    expect(fundJson.workspace.ownerWalletAddress).toBe(senderWallet);
-    expect(fundJson.workspace.wallets.find((w: any) => w.id === 'w-safe-hsk').balanceUsd).toBeGreaterThanOrEqual(120);
+    expect(forgedFund.status).toBe(400);
+    expect(((await forgedFund.json()) as any).error).toBe('ONCHAIN_DEPOSIT_UNVERIFIED');
 
-    // 3. Create & approve pass with custom ±3% (300 bps) slippage guard
+    // 2b. P0-1: Verified txHash credits ONLY log-derived $15.25 (ignores client amountUsd=99999), never sets walletSiweBound, and locks 1-time replay (409)!
+    const verifiedFund = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ amountUsd: 99999, txHash: validDepositHash, chainId: 11155111, senderAddress: senderWallet }),
+    });
+    expect(verifiedFund.status).toBe(200);
+    const fundJson = (await verifiedFund.json()) as any;
+    expect(fundJson.verifiedOnchain).toBe(true);
+    expect(fundJson.creditedAmountUsd).toBe(15.25);
+    expect(fundJson.workspace.walletSiweBound).toBe(false);
+    expect(fundJson.workspace.ownerWalletAddress).toBeNull();
+    const afterWallet = fundJson.workspace.wallets.find((w: any) => w.id === 'w-safe-hsk');
+    expect(afterWallet.balanceUsd).toBe(Number((beforeWallet.balanceUsd + 15.25).toFixed(2)));
+    expect(afterWallet.verifiedOnchainDepositUsd).toBe(15.25);
+
+    const replayFund = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ amountUsd: 15.25, txHash: validDepositHash, chainId: 11155111, senderAddress: senderWallet }),
+    });
+    expect(replayFund.status).toBe(409);
+    expect(((await replayFund.json()) as any).error).toBe('DEPOSIT_TX_ALREADY_USED');
+
+    // 2c. Pure ERC-20 receipt verifier decodes Circle USDC Transfer log & rejects wrong receiver
+    const { receiptMatchesUsdcDeposit, DEPOSIT_CHAIN_CONFIG } = await import('../src/index.js');
+    const { encodeEventTopics, encodeAbiParameters } = await import('viem');
+    const usdcCfg = DEPOSIT_CHAIN_CONFIG[11155111];
+    const topics = encodeEventTopics({
+      abi: [{ type: 'event', name: 'Transfer', inputs: [{ indexed: true, name: 'from', type: 'address' }, { indexed: true, name: 'to', type: 'address' }, { indexed: false, name: 'value', type: 'uint256' }] }],
+      eventName: 'Transfer',
+      args: { from: senderWallet as `0x${string}`, to: usdcCfg.vaultReceiver as `0x${string}` },
+    });
+    const data = encodeAbiParameters([{ type: 'uint256' }], [12_500_000n]);
+    const decodedOk = receiptMatchesUsdcDeposit(
+      { status: '0x1', to: usdcCfg.usdcAddress, logs: [{ address: usdcCfg.usdcAddress, topics: topics as string[], data }] },
+      { chainId: 11155111, txHash: validDepositHash, expectedSender: senderWallet },
+    );
+    expect(decodedOk).toMatchObject({ verified: true, amountUsd: 12.5, from: senderWallet });
+
+    // 3. P0-2 + P0-3 + P1-3 + P1-5 + P1-8: External MCP request (?ws=) -> exact Cloud category + custom ±3% slippage -> Console approve finalizes CIBA & passes non-zero scopeHash!
+    const ai = mcpClient(cluster, `/mcp?ws=${owner.workspaceId}`);
+    const req = (
+      await ai.call('mapae_request', {
+        assistantName: 'OpenAI dots',
+        task: 'Cloud trace burst',
+        capUsd: 80,
+        category: 'cloud',
+        driftThresholdBps: 300,
+      })
+    ).result.structuredContent;
+    expect(req.requestId).toMatch(/^req_/);
+    const pendingWs = ((await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).json()) as any).workspace;
+    const pendingPass = pendingWs.mandates.find((m: any) => m.id === req.mandateId);
+    expect(pendingPass.categories).toEqual(['Cloud']);
+    expect(pendingPass.driftBps).toBe(300);
+
+    // Cross-origin CSRF on CIBA decision endpoint is blocked (403 ORIGIN_MISMATCH)
+    const csrfAttempt = await cluster.request(`/api/v1/approve/${req.requestId}/decision`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.web-three.net',
+        Cookie: owner.cookie,
+      },
+      body: JSON.stringify({ decision: 'approve' }),
+    });
+    expect(csrfAttempt.status).toBe(403);
+    expect(((await csrfAttempt.json()) as any).error).toBe('ORIGIN_MISMATCH');
+
+    // Approve directly from Console queue WITH HSK anchor tx -> verifies non-zero scopeHash, hides raw proxyToken, AND delivers token via mapae_poll_approval!
+    const consoleApprove = await cluster.request(`/api/v1/mapae/${req.mandateId}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ hskIssueTxHash: `0x${'cc'.repeat(32)}`, ownerWalletAddress: senderWallet }),
+    });
+    expect(consoleApprove.status).toBe(200);
+    const consoleApproveText = await consoleApprove.text();
+    expect(consoleApproveText).not.toMatch(/mpt_[a-f0-9]{16,}/);
+    const consoleApproveJson = JSON.parse(consoleApproveText);
+    expect(consoleApproveJson.cibaDelivered).toBe(true);
+    expect(seenScopeHashes[0]).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(seenScopeHashes[0]).not.toBe(`0x${'0'.repeat(64)}`);
+
+    const polled = (await ai.call('mapae_poll_approval', { requestId: req.requestId, pollToken: req.pollToken })).result.structuredContent;
+    expect(polled.status).toBe('approved');
+    expect(polled.proxyToken).toMatch(/^mpt_/);
+
+    // 4. Create & approve Console pass with custom ±3% slippage -> in-app assistant-pay auto-settles $0.03 & holds +11.5% surge
     const createRes = await cluster.request('/api/v1/mapae', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
@@ -2356,7 +2471,6 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     const approveJson = (await approveRes.json()) as any;
     expect(approveJson.workspace.mandates.find((m: any) => m.id === mandateId).driftBps).toBe(300);
 
-    // 4. In-app assistant-pay settles $0.03 silently using server-side proxyToken (never leaking raw mpt_)
     const autoPayRes = await cluster.request(`/api/v1/mapae/${mandateId}/assistant-pay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
@@ -2365,10 +2479,8 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(autoPayRes.status).toBe(200);
     const autoPayText = await autoPayRes.text();
     expect(autoPayText).not.toMatch(/mpt_[a-f0-9]{16,}/);
-    const autoPayJson = JSON.parse(autoPayText);
-    expect(autoPayJson.receipt.decision).toBe('auto_settled');
+    expect(JSON.parse(autoPayText).receipt.decision).toBe('auto_settled');
 
-    // 5. Surge quote (+11.5% > ±3% guard) is automatically held for owner approval
     const surgePayRes = await cluster.request(`/api/v1/mapae/${mandateId}/assistant-pay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
@@ -2378,5 +2490,21 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     const surgeJson = (await surgePayRes.json()) as any;
     expect(surgeJson.receipt.decision).toBe('held_price_drift');
     expect(surgeJson.workspace.activities.filter((a: any) => a.outcome === 'held_drift').length).toBeGreaterThanOrEqual(1);
+
+    // 5. P1-9: Credential rotation ("Sign out all other devices") invalidates old cookie & session token while keeping current device signed in
+    const rotateRes = await cluster.request('/api/v1/owner/rotate', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+    });
+    expect(rotateRes.status).toBe(200);
+    const rotatedCookie = cookieHeaderFrom(rotateRes);
+    const rotatedJson = (await rotateRes.json()) as any;
+    expect(rotatedJson.ownerSessionToken).not.toBe(owner.ownerSessionToken);
+    expect(rotatedCookie).not.toBe(owner.cookie);
+
+    const oldCookieCheck = await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } });
+    expect(oldCookieCheck.status).toBe(401);
+    const newCookieCheck = await cluster.request('/api/v1/workspace', { headers: { Cookie: rotatedCookie } });
+    expect(newCookieCheck.status).toBe(200);
   });
 });

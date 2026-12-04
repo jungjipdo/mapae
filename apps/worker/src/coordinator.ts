@@ -51,6 +51,7 @@ export interface ApprovalRequestRecord {
   category: string;
   allowedCategories: string[];
   ttlHours: number;
+  driftThresholdBps?: number;
   disposablePassAddress: string;
   /** true ONLY when the requesting agent authenticated with an OAuth 2.1 Bearer token on `/mcp/oauth` */
   requesterVerified?: boolean;
@@ -249,6 +250,8 @@ const K = {
   rate: (bucket: string) => `coord:v2:rl:${bucket}`,
   /** claimedAnchorTxs: txHash (lowercase) → requestId (1-time owner anchor tx replay lock) */
   anchorTx: (txHash: string) => `coord:v2:anchor_tx:${txHash}`,
+  /** claimedDepositTxs: (chainId, txHash) → workspaceId (1-time on-chain USDC deposit replay lock) */
+  depositTx: (chainId: number, txHash: string) => `coord:v2:deposit_tx:${chainId}:${txHash}`,
 };
 
 const TX_HASH_RE = /^0x[0-9a-f]{64}$/;
@@ -284,6 +287,7 @@ export interface CoordinatorApi {
     category: string;
     allowedCategories: string[];
     ttlHours: number;
+    driftThresholdBps?: number;
     disposablePassAddress: string;
     requestId: string;
     pollToken: string;
@@ -369,6 +373,14 @@ export interface CoordinatorApi {
   claimAnchorTx(args: { txHash: string; requestId: string }): Promise<{ ok: boolean; existingRequestId?: string }>;
   /** Release an anchor tx claim held by `requestId` (rollback before finalize). */
   releaseAnchorTx(args: { txHash: string; requestId: string }): Promise<void>;
+
+  /** Atomically bind a verified on-chain USDC deposit tx hash to exactly ONE vault credit (replay lock). */
+  claimDepositTx(args: { chainId: number; txHash: string; workspaceId: string }): Promise<{ ok: boolean; existingWorkspaceId?: string }>;
+  /** Release a deposit tx claim held by `workspaceId` on rollback. */
+  releaseDepositTx(args: { chainId: number; txHash: string; workspaceId: string }): Promise<void>;
+
+  /** Keep a SIWE-bound wallet record synced when an owner rotates workspace credentials (sign out all devices). */
+  updateWalletSecret(args: { address: string; workspaceId: string; ownerCookieSecret: string }): Promise<boolean>;
 
   /** Sliding-window rate limit: records one hit for `bucket` and reports whether it is within `limit`. */
   hitRateLimit(args: { bucket: string; limit?: number; windowMs?: number }): Promise<{ allowed: boolean; retryAfterS: number }>;
@@ -461,6 +473,30 @@ export class MapaeCoordinator implements CoordinatorApi {
     });
   }
 
+  claimDepositTx(args: { chainId: number; txHash: string; workspaceId: string }): Promise<{ ok: boolean; existingWorkspaceId?: string }> {
+    return this.exclusive(async () => {
+      const txHash = typeof args.txHash === 'string' ? args.txHash.toLowerCase() : '';
+      if (!TX_HASH_RE.test(txHash)) throw new CoordinatorError('INVALID_DEPOSIT_TX_HASH');
+      if (!Number.isSafeInteger(args.chainId) || args.chainId <= 0) throw new CoordinatorError('INVALID_CHAIN_ID');
+      if (!WORKSPACE_ID_RE.test(args.workspaceId)) throw new CoordinatorError('INVALID_WORKSPACE_ID');
+      const key = K.depositTx(args.chainId, txHash);
+      const existing = await this.storage.get<string>(key);
+      if (existing) return { ok: false, existingWorkspaceId: existing };
+      await this.storage.put(key, args.workspaceId);
+      return { ok: true };
+    });
+  }
+
+  releaseDepositTx(args: { chainId: number; txHash: string; workspaceId: string }): Promise<void> {
+    return this.exclusive(async () => {
+      const txHash = typeof args.txHash === 'string' ? args.txHash.toLowerCase() : '';
+      if (!TX_HASH_RE.test(txHash)) return;
+      const key = K.depositTx(args.chainId, txHash);
+      const existing = await this.storage.get<string>(key);
+      if (existing === args.workspaceId) await this.storage.delete(key);
+    });
+  }
+
   // ---------------- Per-IP rate limiting ----------------
 
   hitRateLimit(args: { bucket: string; limit?: number; windowMs?: number }): Promise<{ allowed: boolean; retryAfterS: number }> {
@@ -503,6 +539,7 @@ export class MapaeCoordinator implements CoordinatorApi {
         category: args.category,
         allowedCategories: [...args.allowedCategories],
         ttlHours: args.ttlHours,
+        ...(args.driftThresholdBps !== undefined ? { driftThresholdBps: args.driftThresholdBps } : {}),
         disposablePassAddress: args.disposablePassAddress,
         requesterVerified: args.requesterVerified === true,
         ...(typeof args.budgetUsdcMicros === 'string' && /^[1-9][0-9]{0,15}$/.test(args.budgetUsdcMicros)
@@ -1003,6 +1040,18 @@ export class MapaeCoordinator implements CoordinatorApi {
       return { ...rec, created: true };
     });
   }
+
+  updateWalletSecret(args: { address: string; workspaceId: string; ownerCookieSecret: string }): Promise<boolean> {
+    return this.exclusive(async () => {
+      const address = args.address.toLowerCase();
+      if (!ADDRESS_RE.test(address)) return false;
+      const existing = await this.storage.get<WalletAccountRecord>(K.wallet(address));
+      if (!existing || existing.workspaceId !== args.workspaceId) return false;
+      existing.ownerCookieSecret = args.ownerCookieSecret;
+      await this.storage.put(K.wallet(address), existing);
+      return true;
+    });
+  }
 }
 
 // ---------------- RPC transport (DO <-> Worker / workspace DOs) ----------------
@@ -1038,6 +1087,9 @@ const COORDINATOR_OPS = new Set<keyof CoordinatorApi>([
   'hitRateLimit',
   'claimAnchorTx',
   'releaseAnchorTx',
+  'claimDepositTx',
+  'releaseDepositTx',
+  'updateWalletSecret',
 ]);
 
 /** Server side of the coordinator RPC (invoked inside MapaeSignerDO when X-Mapae-Coordinator: 1). */

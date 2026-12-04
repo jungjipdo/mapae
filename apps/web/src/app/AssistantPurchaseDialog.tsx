@@ -18,56 +18,126 @@ interface AssistantPurchaseDialogProps {
 interface OrderPreset {
   id: string;
   merchantId: string;
+  merchantName: string;
+  uiCategory: 'Data API' | 'Commerce' | 'Cloud';
   sku: string;
   titleKo: string;
   titleEn: string;
   subtitleKo: string;
   subtitleEn: string;
   priceLabel: string;
+  effectiveUsd: number;
+  surgeDriftBps?: number;
 }
 
 const ORDER_PRESETS: readonly OrderPreset[] = [
   {
     id: 'review-api',
     merchantId: 'reviewpulse',
+    merchantName: 'ReviewPulse API',
+    uiCategory: 'Data API',
     sku: 'reviews-top20',
     titleKo: '리뷰 데이터 API 조회 지시',
     titleEn: 'Ask AI to query ReviewPulse API',
-    subtitleKo: '소액 API 호출 — 한도 내에서 팝업 없이 즉시 자동 정산됩니다.',
-    subtitleEn: 'Micro API lookup — settles silently inside your pass cap.',
+    subtitleKo: '소액 API 호출 — 허용 범위·잔여 한도 내에서 팝업 없이 즉시 자동 정산됩니다.',
+    subtitleEn: 'Micro API lookup — settles silently inside scope and remaining cap.',
     priceLabel: '$0.03',
+    effectiveUsd: 0.03,
+  },
+  {
+    id: 'drpc-trace',
+    merchantId: 'drpc',
+    merchantName: 'dRPC Gateway',
+    uiCategory: 'Cloud',
+    sku: 'trace-burst',
+    titleKo: 'dRPC 클라우드 노드 트레이스 팩 결제 지시',
+    titleEn: 'Ask AI to buy dRPC Trace Burst Pack',
+    subtitleKo: '클라우드 범위 패스(OpenAI dots·Cursor·Claude Code 기본 범위)용 자동 정산 테스트입니다.',
+    subtitleEn: 'Cloud-scope order matching default OpenAI dots / Cursor / Claude Code passes.',
+    priceLabel: '$56.00',
+    effectiveUsd: 56.0,
   },
   {
     id: 'humidifier',
     merchantId: 'homecraft',
+    merchantName: 'HomeCraft Store',
+    uiCategory: 'Commerce',
     sku: 'hc-mist-400',
     titleKo: 'HomeCraft 저소음 가습기 4.2L 주문 지시',
     titleEn: 'Ask AI to buy HomeCraft Humidifier 4.2L',
-    subtitleKo: '비서가 견적을 확인한 뒤 잔여 한도 이내면 자동 결제, 초과하면 즉시 차단합니다.',
+    subtitleKo: '비서가 견적을 확인한 뒤 잔여 한도 이내면 자동 결제, 초과하면 서명 전 즉시 차단합니다.',
     subtitleEn: 'AI verifies quote and settles inside cap, or stops pre-sign if over cap.',
     priceLabel: '$100.08',
+    effectiveUsd: 100.08,
   },
   {
     id: 'surge-drift',
     merchantId: 'homecraft',
+    merchantName: 'HomeCraft Store',
+    uiCategory: 'Commerce',
     sku: 'hc-mist-400-surge',
     titleKo: '가격 급등(+11.5%) 상품 주문 테스트',
     titleEn: 'Test +11.5% price-surge order',
-    subtitleKo: '설정한 가격 변동 허용폭을 초과하면 자동 보류되어 소유자 승인을 요청합니다.',
-    subtitleEn: 'Exceeding your custom slippage limit holds the order for owner approval.',
+    subtitleKo: '잔여 한도($111.60 이상) 내에서 설정한 허용폭을 초과하면 자동 보류되어 소유자 승인을 요청합니다.',
+    subtitleEn: 'Within remaining cap (≥$111.60), exceeding your custom slippage limit pauses for owner confirmation.',
     priceLabel: '$100.08 → $111.60',
+    effectiveUsd: 111.6,
+    surgeDriftBps: 1151,
   },
   {
     id: 'filter-2p',
     merchantId: 'homecraft',
+    merchantName: 'HomeCraft Store',
+    uiCategory: 'Commerce',
     sku: 'hc-filter-2p',
     titleKo: '교체용 필터 2팩 추가 주문 지시',
     titleEn: 'Ask AI to add Replacement Filter 2-Pack',
     subtitleKo: '남은 한도보다 크면 서명 전에 자동 차단되는 한도 보호를 확인합니다.',
     subtitleEn: 'Verifies pre-sign cap enforcement when remaining allowance is exceeded.',
     priceLabel: '$23.04',
+    effectiveUsd: 23.04,
   },
 ];
+
+function predictPresetOutcome(
+  preset: OrderPreset,
+  mandate: MandateItem,
+  remainingUsd: number,
+  isKo: boolean,
+): { label: string; tone: 'money' | 'warn' | 'danger' | 'neutral'; inScope: boolean } {
+  const catAllowed =
+    mandate.categories.length === 0 ||
+    mandate.categories.includes(preset.uiCategory) ||
+    (preset.uiCategory === 'Commerce' && mandate.categories.includes('Subscriptions'));
+  const merchantAllowed =
+    mandate.allowedMerchants.length === 0 || mandate.allowedMerchants.includes(preset.merchantName);
+  if (!catAllowed || !merchantAllowed) {
+    return {
+      label: isKo ? '범위 외 차단 예상' : 'Out of scope · will block',
+      tone: 'neutral',
+      inScope: false,
+    };
+  }
+  if (preset.effectiveUsd > remainingUsd + 0.001) {
+    return {
+      label: isKo ? '한도 초과 차단 예상' : 'Over cap · will block',
+      tone: 'danger',
+      inScope: true,
+    };
+  }
+  if (preset.surgeDriftBps && preset.surgeDriftBps > mandate.driftBps) {
+    return {
+      label: isKo ? '가격 변동 보류 예상' : 'Price drift · will hold',
+      tone: 'warn',
+      inScope: true,
+    };
+  }
+  return {
+    label: isKo ? '자동 정산 예상' : 'In cap · will settle',
+    tone: 'money',
+    inScope: true,
+  };
+}
 
 interface ExecutionResult {
   decision: string;
@@ -225,23 +295,33 @@ export function AssistantPurchaseDialog({
             </div>
           </div>
 
-          {/* Clickable AI Commands */}
+          {/* Clickable AI Commands (sorted so scope-matching presets appear first) */}
           <ul className="grid gap-2.5">
-            {ORDER_PRESETS.map((preset) => {
+            {[...ORDER_PRESETS]
+              .map((preset) => ({
+                preset,
+                prediction: predictPresetOutcome(preset, liveMandate, remainingUsd, isKo),
+              }))
+              .sort((a, b) => Number(b.prediction.inScope) - Number(a.prediction.inScope))
+              .map(({ preset, prediction }) => {
               const isRunning = runningId === preset.id;
               return (
                 <li key={preset.id}>
                   <button
                     type="button"
+                    data-testid={`assistant-preset-${preset.id}`}
                     disabled={Boolean(runningId) || busy || liveMandate.status !== 'active'}
                     onClick={() => void runPreset(preset)}
                     className="flex w-full min-w-0 items-center justify-between gap-3 rounded-[14px] border border-line bg-card px-4 py-3 text-left transition-colors hover:bg-soft/65 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
                   >
                     <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-ink">
-                        {isKo ? preset.titleKo : preset.titleEn}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[14px] font-semibold text-ink">
+                          {isKo ? preset.titleKo : preset.titleEn}
+                        </span>
+                        <StatusChip label={prediction.label} tone={prediction.tone} />
                       </div>
-                      <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
                         {isKo ? preset.subtitleKo : preset.subtitleEn}
                       </p>
                     </div>

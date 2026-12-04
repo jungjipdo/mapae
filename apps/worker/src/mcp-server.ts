@@ -3,6 +3,7 @@ import type { CoordinatorApi } from './coordinator.js';
 import { randomHex } from './crypto.js';
 import {
   assertAllowedCategory,
+  assertDriftThresholdBps,
   assertTtlHours,
   normalizeAllowedCategories,
   resolveCapInput,
@@ -52,6 +53,13 @@ export const MAPAE_MCP_TOOLS = [
           description: 'Defaults to [category] (shopping also allows review_api)',
         },
         ttlHours: { type: 'integer', minimum: 1, maximum: 168, default: 12 },
+        driftThresholdBps: {
+          type: 'integer',
+          minimum: 50,
+          maximum: 5000,
+          default: 500,
+          description: 'Optional custom price-drift hold threshold in basis points (50 = ±0.5% to 5000 = ±50%, default 500 = ±5%)',
+        },
       },
       required: ['task'],
     },
@@ -378,6 +386,8 @@ export async function handleMcpRpc(
           );
           const allowedCategories = normalizeAllowedCategories(args.allowedCategories);
           const ttlHours = args.ttlHours !== undefined ? assertTtlHours(args.ttlHours) : 12;
+          const driftThresholdBps =
+            args.driftThresholdBps !== undefined ? assertDriftThresholdBps(args.driftThresholdBps) : 500;
           const requestId = ctx ? `req_${randomHex(16)}` : null;
           const mandate = engine.requestMapae({
             assistantName,
@@ -387,6 +397,7 @@ export async function handleMcpRpc(
             category,
             allowedCategories,
             ttlHours,
+            driftThresholdBps,
             ...(requestId ? { requestId, passSalt: requestId } : {}),
           });
           if (!ctx || !requestId) {
@@ -408,6 +419,7 @@ export async function handleMcpRpc(
             category,
             allowedCategories: mandate.allowedCategories,
             ttlHours,
+            driftThresholdBps,
             disposablePassAddress: mandate.disposablePassAddress ?? '',
             requesterVerified: ctx.requesterVerified === true,
           });

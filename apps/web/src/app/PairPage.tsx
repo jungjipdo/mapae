@@ -20,7 +20,7 @@ type PairState =
 const REDIRECT_MS = 1800;
 
 export function PairPage({ code, theme, onToggleTheme }: PairPageProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [state, setState] = useState<PairState>({ kind: 'checking' });
   // Single-use code: guard against React StrictMode double-invoking the mount effect
   const claimedRef = useRef(false);
@@ -95,7 +95,9 @@ export function PairPage({ code, theme, onToggleTheme }: PairPageProps) {
             <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2 wrap-anywhere">
               {state.currentWorkspaceId
                 ? t.v2.pairSwitch.body(state.currentWorkspaceId)
-                : t.v2.pair.claiming.replace('…', '') + ` (${code.slice(0, 12)}…)`}
+                : locale === 'ko'
+                  ? `1회용 기기 페어링 코드(${code.slice(0, 12)}…)로 이 브라우저를 소유자 워크스페이스에 연결할까요?`
+                  : `Link this browser to the owner workspace using one-time pairing code (${code.slice(0, 12)}…)?`}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               <button type="button" data-testid="confirm-pair-switch" onClick={claim} className={btnInk}>

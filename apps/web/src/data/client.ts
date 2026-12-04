@@ -47,6 +47,7 @@ export interface ApprovalDecisionPayload {
   capUsd?: number;
   budgetKrw?: number;
   ttlHours?: number;
+  driftThresholdBps?: number;
   hskIssueTxHash?: string;
   ownerWalletAddress?: string;
   /** Optional scope tightening (engine category ids; must stay within the request). */
@@ -860,6 +861,26 @@ export class MapaeClient {
     });
     if (res.ok) this.markLiveFromCookies();
     return res;
+  }
+
+  async rotateOwnerCredentials(snapshot: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
+    if (!this.workerLive) await this.probeWorker();
+    if (!this.workerLive) {
+      throw new Error('Live Worker unavailable');
+    }
+    const res = await this.ownerFetch(`${API_BASE}/api/v1/owner/rotate`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      throw new Error(`Credential rotation failed (${res.status})`);
+    }
+    const data = (await res.json()) as { ownerSessionToken?: string; workspace?: WorkspaceSnapshot };
+    if (data.ownerSessionToken) {
+      this.ownerSession = data.ownerSessionToken;
+    } else {
+      this.markLiveFromCookies();
+    }
+    return data.workspace ?? (await this.fetchWorkspace()) ?? snapshot;
   }
 
   /** New HttpOnly owner cookies were issued: drop any cached owner session so the next mutation re-derives it. */

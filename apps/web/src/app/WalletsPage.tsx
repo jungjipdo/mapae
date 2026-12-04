@@ -131,15 +131,24 @@ function DepositVaultDialog({
       void onConnectWeb3(depositChainId);
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'DEPOSIT_FAILED';
-      setErrorMsg(
-        raw.includes('WALLET_TX_REVERTED')
-          ? isKo
-            ? '온체인 트랜잭션이 실패했습니다. 선택한 네트워크의 USDC 잔액과 가스비(ETH)를 확인해 주세요.'
-            : 'On-chain transaction reverted. Check your USDC balance and ETH gas on this network.'
-          : isKo
-            ? `지갑 서명 또는 온체인 전송이 취소/실패했습니다 (${raw.slice(0, 80)}).`
-            : `Wallet signing or on-chain transfer failed (${raw.slice(0, 80)}).`,
-      );
+      if (raw.startsWith('WALLET_TX_PENDING:')) {
+        const pendingHash = raw.slice('WALLET_TX_PENDING:'.length);
+        setErrorMsg(
+          isKo
+            ? `트랜잭션(${shortHex(pendingHash, 8, 6)})이 아직 블록 확정을 대기 중입니다. 확정 전에는 잔액이 반영되지 않으며, 탐색기에서 확정 후 다시 확인해 주세요.`
+            : `Transaction (${shortHex(pendingHash, 8, 6)}) is still pending confirmation. Balance is only credited after on-chain receipt verification.`,
+        );
+      } else {
+        setErrorMsg(
+          raw.includes('WALLET_TX_REVERTED')
+            ? isKo
+              ? '온체인 트랜잭션이 실패했습니다. 선택한 네트워크의 USDC 잔액과 가스비(ETH)를 확인해 주세요.'
+              : 'On-chain transaction reverted. Check your USDC balance and ETH gas on this network.'
+            : isKo
+              ? `지갑 서명 또는 온체인 전송이 취소/실패했습니다 (${raw.slice(0, 80)}).`
+              : `Wallet signing or on-chain transfer failed (${raw.slice(0, 80)}).`,
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -249,7 +258,7 @@ function DepositVaultDialog({
                 </span>
               </div>
               <div className="mt-1.5 flex items-center justify-between gap-2">
-                <span className="text-muted">{isKo ? '볼트 수취 주소' : 'Vault receiver'}</span>
+                <span className="text-muted">{isKo ? '볼트 수취 주소 (테스트넷 EOA)' : 'Vault receiver (testnet EOA)'}</span>
                 <code className="font-mono text-ink-2">{shortHex(selectedNet.vaultReceiver, 6, 4)}</code>
               </div>
               {selectedNet.usdcAddress && (
@@ -258,6 +267,11 @@ function DepositVaultDialog({
                   <code className="font-mono text-ink-2">{shortHex(selectedNet.usdcAddress, 6, 4)}</code>
                 </div>
               )}
+              <p className="mt-2 border-t border-line/70 pt-2 text-[11.5px] leading-relaxed text-muted">
+                {isKo
+                  ? '전송 완료 후 서버가 해당 체인 RPC에서 ERC-20 Transfer 영수증을 독립 검증한 금액만 볼트에 반영합니다(테스트넷 전용).'
+                  : 'After broadcast, the Worker independently verifies the on-chain ERC-20 Transfer receipt via RPC before crediting (testnet only).'}
+              </p>
             </div>
           </div>
         ) : (
@@ -435,10 +449,11 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
       setOnchainInfo(info);
       return wallet;
     } catch (err) {
+      const detail = err instanceof Error ? err.message.slice(0, 60) : '';
       setWeb3Error(
         isKo
-          ? `지갑 연결 또는 네트워크 전환에 실패했습니다 (${err instanceof Error ? err.message.slice(0, 60) : '취소됨'}).`
-          : `Wallet connection or network switch failed.`,
+          ? `지갑 연결 또는 네트워크 전환에 실패했습니다 (${detail || '취소됨'}).`
+          : `Wallet connection or network switch failed${detail ? ` (${detail})` : ''}.`,
       );
       return null;
     } finally {
@@ -560,7 +575,7 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                 rel="noreferrer"
                 className="inline-flex items-center gap-0.5 text-accent hover:underline"
               >
-                <span>Explorer</span>
+                <span>{isKo ? '탐색기' : 'Explorer'}</span>
                 <ArrowUpRight size={13} aria-hidden="true" />
               </a>
             </div>
@@ -646,6 +661,13 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                     <div className="tnum mt-0.5 wrap-anywhere text-[13px] text-muted">
                       {formatUsd(allocatedUsd)} {t.wallets.reservedSuffix}
                     </div>
+                    {sandbox && (
+                      <div className="tnum mt-0.5 text-[11.5px] text-muted">
+                        {isKo
+                          ? `온체인 검증 ${formatUsd(wallet.verifiedOnchainDepositUsd ?? 0)} · 테스트 한도 ${formatUsd(Math.max(0, wallet.balanceUsd - (wallet.verifiedOnchainDepositUsd ?? 0)))}`
+                          : `Verified on-chain ${formatUsd(wallet.verifiedOnchainDepositUsd ?? 0)} · Test credit ${formatUsd(Math.max(0, wallet.balanceUsd - (wallet.verifiedOnchainDepositUsd ?? 0)))}`}
+                      </div>
+                    )}
                   </div>
                   <div className="order-4 justify-self-end xl:order-none">
                     {wallet.connected ? (

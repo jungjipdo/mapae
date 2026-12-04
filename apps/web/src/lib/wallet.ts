@@ -338,6 +338,7 @@ export async function anchorPassOnHashKeyOnce(params: {
   }
 
   // Wait for on-chain receipt (up to 30s) so the server's RPC verifier sees the confirmed MapaeIssued log
+  let confirmed = false;
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     const receipt = (await params.wallet.provider
@@ -347,9 +348,13 @@ export async function anchorPassOnHashKeyOnce(params: {
       if (receipt.status !== '0x1') {
         throw new Error('WALLET_TX_REVERTED');
       }
+      confirmed = true;
       break;
     }
     await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
+  if (!confirmed) {
+    throw new Error(`WALLET_TX_PENDING:${txHash}`);
   }
 
   // Never persist provider/account globally: wallet is immediately released after 1-time anchoring
@@ -598,6 +603,7 @@ export async function depositUsdcToVaultOnchain(params: {
     throw new Error('WALLET_TX_NOT_RETURNED');
   }
 
+  let confirmed = false;
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const receipt = (await params.wallet.provider
@@ -605,9 +611,13 @@ export async function depositUsdcToVaultOnchain(params: {
       .catch(() => null)) as { status?: string } | null;
     if (receipt && typeof receipt === 'object') {
       if (receipt.status !== '0x1') throw new Error('WALLET_TX_REVERTED');
+      confirmed = true;
       break;
     }
     await new Promise((resolve) => window.setTimeout(resolve, 1200));
+  }
+  if (!confirmed) {
+    throw new Error(`WALLET_TX_PENDING:${txHash}`);
   }
 
   return {

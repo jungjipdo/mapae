@@ -438,7 +438,7 @@ async function run() {
     }
     await cdp.waitFor(`document.querySelector('dialog[open] pre').innerText.includes('${BASE_URL}')`, 'OpenAPI tab live server URL');
 
-    // Click 'Run request' (simulate-request) -> jump to Payment Passes -> Approve -> capture real one-time mpt_ token!
+    // Click 'Run request' (simulate-request) -> jump to Payment Passes -> Approve -> verify ZERO raw mpt_ token leaked in DOM -> run in-app AI Auto-Purchase Overlay!
     await cdp.eval(`document.querySelector('dialog[open] [data-testid="simulate-request"]').click()`);
     await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('Merchant quote review')`, 'Simulate request -> Payment Passes');
 
@@ -447,45 +447,34 @@ async function run() {
       const row = Array.from(queue.querySelectorAll('li')).find(li => li.innerText.includes('Merchant quote review'));
       row.querySelector('button[type="submit"]').click();
     })()`);
-    await cdp.waitFor(`document.querySelector('[data-issued-proxy-token]')`, 'One-time proxy token handoff bar');
-    const issuedToken = await cdp.eval(`document.querySelector('[data-issued-proxy-token]').getAttribute('data-issued-proxy-token')`);
-    assert.ok(issuedToken?.startsWith('mpt_'), `Expected mpt_ one-time token, got: ${issuedToken}`);
+    await cdp.waitFor(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`, 'Approved pass active in history');
+
+    // Verify CIBA console approval NEVER leaks raw mpt_ bearer token into browser DOM!
+    const rawTokenLeaked = await cdp.eval(`Boolean(document.querySelector('[data-issued-proxy-token]')) || /mpt_[a-f0-9]{16,}/.test(document.body.innerText)`);
+    assert.equal(rawTokenLeaked, false, 'CIBA Console approval must NEVER leak raw mpt_ token into DOM!');
 
     // Wait 5s (past a 4s poll tick) to prove epoch/revision guard prevents revert!
     await sleep(5000);
     const stillActiveAfterPoll = await cdp.eval(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`);
     assert.equal(stillActiveAfterPoll, true, 'Approved pass reverted after background poll!');
 
-    // Prove the browser-issued one-time token actually settles a strict 2-step HTTP 402 ReviewPulse call inside the SAME isolated workspace cookie!
-    const livePayStatus = await cdp.eval(`(async () => {
-      const challengeRes = await fetch('/merchants/reviewpulse/noise-bench', {
-        credentials: 'same-origin',
-      });
-      const challenge = await challengeRes.json();
-      if (challengeRes.status !== 402 || !challenge.quote?.orderId) {
-        return { status: challengeRes.status, decision: 'missing_402_challenge' };
-      }
-      const r = await fetch('/merchants/reviewpulse/noise-bench', {
-        credentials: 'same-origin',
-        headers: {
-          'X-Mapae-Token': ${JSON.stringify(issuedToken)},
-          'X-Mapae-Order-Id': challenge.quote.orderId,
-        },
-      });
-      const j = await r.json();
-      return { status: r.status, decision: j.receipt?.decision };
-    })()`);
-    assert.equal(livePayStatus.status, 200);
-    assert.equal(livePayStatus.decision, 'auto_settled');
+    // Prove the in-app AI Assistant Purchase Overlay settles $0.03 ReviewPulse API using server-side isolated proxyToken (ZERO human token copy-paste!)
+    await cdp.eval(`Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] button')).find(b => b.innerText.includes('Test order')).click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="assistant-purchase-dialog"][open]')`, 'AssistantPurchaseDialog opened');
+    await cdp.eval(`document.querySelector('[data-testid="assistant-preset-review-api"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="assistant-purchase-result"]')?.innerText.includes('$0.03')`, 'In-app AI $0.03 settlement confirmed');
+    await cdp.eval(`document.querySelector('[data-testid="assistant-purchase-dialog"] header button').click()`);
+    await cdp.waitFor(`!document.querySelector('[data-testid="assistant-purchase-dialog"][open]')`, 'AssistantPurchaseDialog closed');
 
     await cdp.send('Page.reload');
     await cdp.waitFor(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`, 'Reload persistence of approved pass');
-    console.log('[3/14] Connections 0-connected -> Overlay (plain MCP tools) -> Configure (4 tabs + ?ws=) -> Simulate -> Approve -> mpt_ HTTP 402 Pay -> 5s Poll + Reload -> PASS');
+    console.log('[3/14] Connections 0-connected -> Overlay (plain MCP tools) -> Configure (4 tabs + ?ws=) -> Simulate -> Approve (0 token leak) -> In-App AI Pay -> 5s Poll + Reload -> PASS');
 
     // 4. Toss-Style 4-Step Mandate Wizard:
-    // Send real MCP initialize to /mcp?ws=... (no X-Mapae-Simulated-Request) so OpenAI dots becomes Connected!
+    // Send real MCP initialize to /mcp?ws=... (no X-Mapae-Simulated-Request) so Claude Duet & OpenAI dots become Connected!
     const currentWsId = await cdp.eval(`document.querySelector('main[data-workspace-id]').getAttribute('data-workspace-id')`);
     assert.ok(currentWsId && currentWsId !== 'default', `Expected isolated workspaceId on <main>, got: ${currentWsId}`);
+    await mcpInitialize('Claude Duet', currentWsId);
     await mcpInitialize('OpenAI dots', currentWsId);
 
     // Verify both Claude Duet (from live mpt_ pay) and OpenAI dots (from real MCP initialize) appear as connected-assistant-card on /app/connections

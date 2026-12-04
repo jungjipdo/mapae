@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { mapaeClient, type IssuedProxyTokenHandoff } from '../data/client';
+import { KNOWN_MERCHANTS, merchantsForCategories } from '../data/merchants';
 import { hskTxUrl } from '../data/liveProof';
 import type { AppView, EnvironmentTag, MandateItem, WalletAccount, WorkspaceSnapshot } from '../domain/types';
 import {
@@ -22,7 +23,7 @@ import {
   useI18n,
 } from '../i18n';
 import { AssistantLogo, mandateStatusTone, MandateCard, StatusChip, TokenBadge } from '../ui';
-import { anchorPassOnHashKeyOnce, discoverWallets } from '../lib/wallet';
+import { anchorPassOnHashKeyOnce, computeMerchantMerkleRoot, discoverWallets } from '../lib/wallet';
 import type { SnapshotMutation } from './AppShell';
 import { AssistantPurchaseDialog } from './AssistantPurchaseDialog';
 import {
@@ -43,9 +44,35 @@ interface MandatesPageProps {
 }
 
 const categories = ['Data API', 'Commerce', 'Cloud', 'Subscriptions'] as const;
-const CAP_PRESETS = [25, 50, 100, 250] as const;
+const CAP_PRESETS = [25, 50, 120, 250] as const;
 const DRIFT_PRESETS_PCT = [1, 3, 5, 10] as const;
 const MAX_CAP_USD = 10_000;
+
+function uiCategoriesToEngine(uiCats: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of uiCats) {
+    const lower = raw.toLowerCase();
+    if (lower === 'data api' || lower === 'review_api') out.add('review_api');
+    else if (lower === 'cloud') out.add('cloud');
+    else if (lower === 'commerce' || lower === 'shopping' || lower === 'subscriptions') out.add('shopping');
+  }
+  return [...out];
+}
+
+function computePassMerchantRoot(mandate: MandateItem): string | null {
+  const payTos =
+    mandate.allowedMerchants.length > 0
+      ? mandate.allowedMerchants
+          .map((name) => KNOWN_MERCHANTS.find((m) => m.name === name)?.payTo)
+          .filter((a): a is string => Boolean(a))
+      : merchantsForCategories(uiCategoriesToEngine(mandate.categories)).map((m) => m.payTo);
+  if (payTos.length === 0) return null;
+  try {
+    return computeMerchantMerkleRoot(payTos);
+  } catch {
+    return null;
+  }
+}
 
 function formatDriftPct(driftBps: number): string {
   const pct = Number((driftBps / 100).toFixed(1));
@@ -175,8 +202,8 @@ function Propagation({ mandate }: { mandate: MandateItem }) {
     <div className="space-y-1.5" aria-label={t.mandates.ccipPropagation}>
       <p className="text-[12px] leading-relaxed text-muted">
         {locale === 'ko'
-          ? '패스를 잠그면(철회) Chainlink CCIP로 연결된 이더리움·Base 체인에서도 즉시 결제가 차단됩니다.'
-          : 'Locking this pass broadcasts a Chainlink CCIP stop signal so it cannot spend on Ethereum or Base either.'}
+          ? '패스를 잠그면 Mapae에서 즉시 결제가 차단됩니다. 온체인 앵커링된 패스는 지갑 서명 철회 시 Chainlink CCIP 멀티체인 차단 프로토콜과 연동됩니다.'
+          : 'Locking immediately stops payments in Mapae. For on-chain anchored passes, wallet-signed revocation links to Chainlink CCIP cross-chain stop propagation.'}
       </p>
       <div className="flex flex-wrap gap-1.5">
         <StatusChip label={`HSK · ${hskLabel}`} tone={hskTone} />
@@ -294,7 +321,7 @@ function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot:
                 {mandate.proxyTokenPreview ?? (state === 'expired' ? 'expired' : 'sealed')}
               </div>
               <div className="mt-1 truncate">
-                {(mandate.allowedMerchants.length > 0 ? mandate.allowedMerchants : ['Open scope']).join(' · ')}
+                {(mandate.allowedMerchants.length > 0 ? mandate.allowedMerchants : [locale === 'ko' ? '전체 허용' : 'Open scope']).join(' · ')}
                 {vaultName ? ` · ${vaultName}` : ''}
               </div>
             </div>
@@ -306,7 +333,7 @@ function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot:
             mission={localizeDynamicText(mandate.mission, locale)}
             capUsd={mandate.capUsd}
             spentUsd={mandate.spentUsd}
-            merchants={mandate.allowedMerchants.length > 0 ? mandate.allowedMerchants : ['Open scope']}
+            merchants={mandate.allowedMerchants.length > 0 ? mandate.allowedMerchants : [locale === 'ko' ? '전체 허용' : 'Open scope']}
             tokenPreview={mandate.proxyTokenPreview ?? 'pending_approval'}
             expiresAt={mandate.expiresAt}
             walletLabel={vaultName}
@@ -421,35 +448,69 @@ function PendingRow({
           );
           return;
         }
+        const merchantMerkleRoot = computePassMerchantRoot(mandate);
+        if (!merchantMerkleRoot) {
+          setAnchorError(
+            locale === 'ko'
+              ? '허용 머천트 스코프 루트를 계산할 수 없어 온체인 앵커링을 중단했습니다.'
+              : 'Could not compute merchant scope root for on-chain anchoring.',
+          );
+          return;
+        }
+        const expiresMs = Date.parse(mandate.expiresAt);
+        const ttlHours = Number.isFinite(expiresMs)
+          ? Math.max(1, Math.min(168, Math.round((expiresMs - Date.now()) / 3_600_000)))
+          : 24;
         const anchored = await anchorPassOnHashKeyOnce({
           wallet: wallets[0],
           registryAddress: registry,
           chainId: snapshot.onchain?.chainId === 133 ? 133 : 177,
           agentSigner,
           capUsd: Math.round(cap * 100) / 100,
-          ttlHours: 24,
+          ttlHours,
+          merchantMerkleRoot,
         });
         anchorPayload = {
           hskIssueTxHash: anchored.txHash,
           ownerWalletAddress: anchored.ownerAddress,
         };
       } catch (err) {
-        setAnchorError(
-          locale === 'ko'
-            ? `온체인 서명이 취소되었거나 실패했습니다 (${err instanceof Error ? err.message.slice(0, 60) : '오류'}).`
-            : `On-chain signing failed or was cancelled.`,
-        );
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.startsWith('WALLET_TX_PENDING:')) {
+          const pendingHash = msg.slice('WALLET_TX_PENDING:'.length);
+          setAnchorError(
+            locale === 'ko'
+              ? `트랜잭션(${pendingHash.slice(0, 12)}…)이 블록 확정을 대기 중입니다. 탐색기에서 확정 확인 후 다시 시도해 주세요.`
+              : `Transaction (${pendingHash.slice(0, 12)}…) is still pending on-chain confirmation.`,
+          );
+        } else {
+          setAnchorError(
+            locale === 'ko'
+              ? `온체인 서명이 취소되었거나 실패했습니다 (${msg.slice(0, 60) || '오류'}).`
+              : `On-chain signing failed or was cancelled (${msg.slice(0, 60) || 'error'}).`,
+          );
+        }
         return;
       } finally {
         setAnchoring(false);
       }
     }
 
+    let verifiedAnchor: boolean | undefined;
     const ok = await mutate(async (current) => {
       if (!current.mandates.some((item) => item.id === mandate.id && item.status === 'pending')) return current;
-      return mapaeClient.approveMandate(current, mandate.id, Math.round(cap * 100) / 100, anchorPayload);
-    }, anchorPayload ? (locale === 'ko' ? 'HSK 177 온체인 서명 승인 완료' : 'Approved & anchored on HSK 177') : t.mandates.toastApproved);
+      const next = await mapaeClient.approveMandate(current, mandate.id, Math.round(cap * 100) / 100, anchorPayload);
+      verifiedAnchor = next.mandates.find((m) => m.id === mandate.id)?.hskIssueTxVerified;
+      return next;
+    }, anchorPayload ? undefined : t.mandates.toastApproved);
     if (!ok) return;
+    if (anchorPayload && verifiedAnchor === false) {
+      setAnchorError(
+        locale === 'ko'
+          ? '패스는 승인되었으나 HSK 177 온체인 영수증 검증이 완료되지 않았습니다(트랜잭션 기록만 저장됨).'
+          : 'Pass approved, but HSK 177 on-chain receipt verification did not succeed (recorded as unverified).',
+      );
+    }
     const issued = mapaeClient.takeIssuedToken(mandate.id);
     if (issued) onTokenIssued(issued);
   }
@@ -948,8 +1009,8 @@ function NewMandateDialog({
                     </div>
                     <p className="text-[12px] leading-relaxed text-muted">
                       {locale === 'ko'
-                        ? '견적 대비 설정한 비율 이상 가격이 오르면 자동 보류 후 승인 요청을 보냅니다 (0.5%~50%).'
-                        : 'Orders rising above your chosen % over quote pause for owner confirmation (0.5%–50%).'}
+                        ? '견적 대비 설정한 비율 이상 가격이 변하면 자동 보류 후 승인 요청을 보냅니다 (0.5%~50%).'
+                        : 'Orders changing more than your chosen % vs quote pause for owner confirmation (0.5%–50%).'}
                     </p>
                   </div>
 
@@ -962,10 +1023,10 @@ function NewMandateDialog({
                           key={preset}
                           type="button"
                           data-testid={`wizard-cap-${preset}`}
-                          disabled={exceeds}
+                          disabled={exceeds || !driftValid}
                           onClick={() => {
                             setCap(String(preset));
-                            goToStep(4);
+                            if (driftValid) goToStep(4);
                           }}
                           className={`tnum flex h-12 items-center justify-center rounded-[12px] border text-[16px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 ${
                             active
@@ -987,7 +1048,7 @@ function NewMandateDialog({
                       min="0.01"
                       max={MAX_CAP_USD}
                       step="0.01"
-                      placeholder="100"
+                      placeholder="120"
                       value={cap}
                       onChange={(event) => setCap(event.target.value)}
                       className={`tnum ${fieldClass} h-11 text-[16px] font-semibold`}

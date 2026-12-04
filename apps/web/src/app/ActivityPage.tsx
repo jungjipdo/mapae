@@ -244,13 +244,23 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
 
   return (
     <div className="grid min-w-0 gap-4">
-      {heldDrifts.length > 0 && (
+      {heldDrifts.length > 0 && (() => {
+        const singleMandate =
+          heldDrifts.length === 1
+            ? snapshot.mandates.find((m) => m.id === heldDrifts[0].mandateId)
+            : undefined;
+        const thresholdPct = singleMandate ? Number((singleMandate.driftBps / 100).toFixed(1)) : null;
+        return (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warn/45 bg-warn/[0.08] px-4 py-3 text-[13.5px]">
           <div className="min-w-0 text-ink">
             <span className="font-medium">
               {locale === 'ko'
-                ? `견적 대비 +5% 초과 가격 변동으로 보류된 주문 ${heldDrifts.length}건이 있습니다`
-                : `${heldDrifts.length} order${heldDrifts.length > 1 ? 's' : ''} held for >5% price drift`}
+                ? thresholdPct !== null
+                  ? `설정한 가격 변동 허용폭(±${thresholdPct}%)을 초과해 보류된 주문 1건이 있습니다`
+                  : `설정한 가격 변동 허용폭을 초과해 보류된 주문 ${heldDrifts.length}건이 있습니다`
+                : thresholdPct !== null
+                  ? `1 order held for exceeding ±${thresholdPct}% price-drift limit`
+                  : `${heldDrifts.length} orders held for exceeding custom price-drift limit`}
             </span>
           </div>
           {heldDrifts.length === 1 && canApprove(heldDrifts[0]) && (
@@ -264,7 +274,8 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
             </button>
           )}
         </div>
-      )}
+        );
+      })()}
 
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div role="group" aria-label={t.activity.status} className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-line bg-soft p-0.5">

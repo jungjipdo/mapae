@@ -41,6 +41,7 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
   const [claimPhase, setClaimPhase] = useState<'idle' | 'claiming' | 'done' | 'error'>('idle');
   const [claimMsg, setClaimMsg] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
 
   useEffect(() => {
     const panel = dialogRef.current;
@@ -144,6 +145,18 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
     setClaimPhase('done');
     setClaimMsg(
       isKo ? '다른 기기의 워크스페이스와 동기화되었습니다.' : 'Synced with your other device workspace.',
+    );
+  }
+
+  async function handleRotateCredentials() {
+    if (!confirmRotate) {
+      setConfirmRotate(true);
+      return;
+    }
+    setConfirmRotate(false);
+    await mutate(
+      (current) => mapaeClient.rotateOwnerCredentials(current),
+      isKo ? '다른 모든 기기의 세션이 로그아웃되었습니다' : 'Signed out all other paired devices',
     );
   }
 
@@ -349,6 +362,36 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
                 </p>
               )}
             </div>
+            <div className="border-t border-line pt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[12.5px] font-medium text-ink-2">
+                  {isKo ? '보안 · 연결된 다른 기기 해제' : 'Security · Sign out other devices'}
+                </div>
+                <p className="mt-0.5 text-[12px] text-muted">
+                  {isKo
+                    ? '분실한 휴대폰이나 공용 PC의 세션을 즉시 무효화하고 현재 기기만 유지합니다.'
+                    : 'Rotate owner credentials to revoke lost phones or shared browsers while keeping this device signed in.'}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {confirmRotate && (
+                  <button type="button" onClick={() => setConfirmRotate(false)} className={secondaryBtn}>
+                    {t.mandates.cancel}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="account-rotate-credentials"
+                  disabled={busy}
+                  onClick={() => void handleRotateCredentials()}
+                  className={confirmRotate ? 'inline-flex h-10 items-center justify-center rounded-[10px] bg-down px-3.5 text-[13px] font-medium text-white hover:opacity-90 disabled:opacity-50' : secondaryBtn}
+                >
+                  {confirmRotate
+                    ? isKo ? '정말 모두 로그아웃' : 'Confirm sign out all'
+                    : isKo ? '다른 기기 로그아웃' : 'Sign out others'}
+                </button>
+              </div>
+            </div>
           </section>
 
           {/* 3. Workspace Data Reset (Sandbox) */}
@@ -360,8 +403,8 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
                 </h3>
                 <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
                   {isKo
-                    ? '이전에 테스트한 패스·결제 내역·연결 기록을 모두 지우고 깨끗한 빈 워크스페이스로 되돌립니다.'
-                    : 'Clear all previous test passes, receipts, and call logs to start fresh.'}
+                    ? '이전에 테스트한 패스·결제 내역·연결 기록을 지우고 깨끗한 빈 워크스페이스로 되돌립니다(로그인 세션과 지갑 바인딩은 유지됩니다).'
+                    : 'Clear previous test passes, receipts, and call logs to start fresh (login session and SIWE wallet binding are preserved).'}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">

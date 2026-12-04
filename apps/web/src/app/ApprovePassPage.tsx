@@ -568,6 +568,9 @@ function RequestApproval({ requestId }: { requestId: string }) {
           <Field label={t.v2.approve.ttl}>
             <span className="tnum">{t.v2.approve.ttlValue(req.ttlHours)}</span>
           </Field>
+          <Field label={locale === 'ko' ? '가격 변동 허용폭' : 'Price-drift limit'}>
+            <span className="tnum font-medium">±{Number(((req.driftThresholdBps ?? 500) / 100).toFixed(1))}%</span>
+          </Field>
           <Field label={t.v2.approve.expiresIn}>
             <span className={`tnum inline-flex items-center gap-1.5 font-medium ${expired ? 'text-down' : 'text-ink'}`} aria-live="off">
               <Clock size={14} strokeWidth={1.75} aria-hidden="true" />

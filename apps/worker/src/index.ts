@@ -25,6 +25,7 @@ import {
 import { deterministicBytes32, randomHex, sha256Base64Url, timingSafeEqualStr } from './crypto.js';
 import {
   assertAllowedCategory,
+  assertDriftThresholdBps,
   assertTtlHours,
   createEmptyState,
   MapaeEngine,
@@ -47,6 +48,7 @@ import {
   parseCookie,
   resolveOrigin,
   securityHeadersFor,
+  withOwnerWorkspaceCookies,
   withSecurityHeaders,
 } from './http-util.js';
 import {
@@ -151,6 +153,7 @@ function toApprovalSummary(
     category: r.category,
     allowedCategories: r.allowedCategories,
     ttlHours: r.ttlHours,
+    driftThresholdBps: r.driftThresholdBps ?? 500,
     disposablePassAddress: r.disposablePassAddress,
     expiresAt: r.status === 'approved' ? (r.mandateExpiresAt ?? r.expiresAt) : r.expiresAt,
     createdAt: r.createdAt,
@@ -264,6 +267,107 @@ const HSK_RPC_BY_CHAIN: Record<number, string> = {
   [CHAINS.hskTestnet.chainId]: CHAINS.hskTestnet.rpcUrl,
 };
 
+export interface DepositTxVerificationInput {
+  chainId: number;
+  txHash: string;
+  expectedSender?: string | null;
+}
+
+export interface DepositTxVerificationResult {
+  verified: boolean;
+  amountUsd: number;
+  amountMicros: string;
+  from: string;
+}
+
+/** Verifies an owner-submitted ERC-20 USDC deposit transfer tx on Sepolia / Base Sepolia. Must never throw. */
+export type DepositTxVerifier = (args: DepositTxVerificationInput) => Promise<DepositTxVerificationResult>;
+
+export const ERC20_TRANSFER_EVENT = parseAbiItem(
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
+);
+
+export const DEPOSIT_CHAIN_CONFIG: Record<number, { rpcUrl: string; usdcAddress: string; vaultReceiver: string }> = {
+  11155111: {
+    rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+    usdcAddress: '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238',
+    vaultReceiver: '0x5f2b9b6f3274396698cd533c20002158d9bb95e8',
+  },
+  84532: {
+    rpcUrl: 'https://sepolia.base.org',
+    usdcAddress: '0x036cbd53842c5426634e7929541ec2318f3dcf7e',
+    vaultReceiver: '0x5f2b9b6f3274396698cd533c20002158d9bb95e8',
+  },
+};
+
+/** Pure check of a fetched ERC-20 receipt against Circle USDC contract + Mapae vault receiver (exported for tests). */
+export function receiptMatchesUsdcDeposit(
+  receipt: { status?: string; to?: string | null; logs?: RpcLog[] } | null | undefined,
+  input: DepositTxVerificationInput,
+): DepositTxVerificationResult {
+  const fail: DepositTxVerificationResult = { verified: false, amountUsd: 0, amountMicros: '0', from: '' };
+  const cfg = DEPOSIT_CHAIN_CONFIG[input.chainId];
+  if (!cfg || !receipt || receipt.status !== '0x1') return fail;
+  if (typeof receipt.to !== 'string' || receipt.to.toLowerCase() !== cfg.usdcAddress) return fail;
+  for (const log of receipt.logs ?? []) {
+    if (typeof log.address !== 'string' || log.address.toLowerCase() !== cfg.usdcAddress) continue;
+    if (!Array.isArray(log.topics) || log.topics.length === 0) continue;
+    let decoded;
+    try {
+      decoded = decodeEventLog({
+        abi: [ERC20_TRANSFER_EVENT],
+        data: (log.data ?? '0x') as Hex,
+        topics: log.topics as [Hex, ...Hex[]],
+        strict: true,
+      });
+    } catch {
+      continue;
+    }
+    if (decoded.eventName !== 'Transfer') continue;
+    const { from, to, value } = decoded.args;
+    if (to.toLowerCase() !== cfg.vaultReceiver) continue;
+    if (input.expectedSender && from.toLowerCase() !== input.expectedSender.toLowerCase()) continue;
+    if (value < 10_000n || value > 100_000_000_000_000n) continue; // $0.01 to $100M USDC (6 decimals)
+    const amountUsd = Number((Number(value) / 1_000_000).toFixed(2));
+    if (amountUsd < 0.01) continue;
+    return {
+      verified: true,
+      amountUsd,
+      amountMicros: value.toString(),
+      from: from.toLowerCase(),
+    };
+  }
+  return fail;
+}
+
+export const verifyUsdcDepositTxViaRpc: DepositTxVerifier = async (input) => {
+  const fail: DepositTxVerificationResult = { verified: false, amountUsd: 0, amountMicros: '0', from: '' };
+  const cfg = DEPOSIT_CHAIN_CONFIG[input.chainId];
+  if (!cfg) return fail;
+  for (let attempt = 0; attempt < RECEIPT_POLL_ATTEMPTS; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, RECEIPT_POLL_SPACING_MS));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_000);
+    try {
+      const res = await fetch(cfg.rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [input.txHash] }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return fail;
+      const json = (await res.json()) as { result?: { status?: string; to?: string | null; logs?: RpcLog[] } | null };
+      if (json.result === null || json.result === undefined) continue;
+      return receiptMatchesUsdcDeposit(json.result, input);
+    } catch {
+      return fail;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return fail;
+};
+
 const RECEIPT_POLL_ATTEMPTS = 3;
 const RECEIPT_POLL_SPACING_MS = 1_200;
 
@@ -368,6 +472,8 @@ export interface CreateAppOptions {
   coordinator?: CoordinatorApi;
   /** Owner-submitted issue tx verifier (defaults to a read-only HSK RPC check). Injectable for tests. */
   issueTxVerifier?: IssueTxVerifier;
+  /** Owner-submitted ERC-20 USDC deposit tx verifier (defaults to Sepolia / Base Sepolia RPC check). Injectable for tests. */
+  depositTxVerifier?: DepositTxVerifier;
 }
 
 export function createAppWithEngine(
@@ -382,6 +488,7 @@ export function createAppWithEngine(
   const allowPriceMutationHook = options?.allowPriceMutationHook ?? true;
   const coordinator: CoordinatorApi = options?.coordinator ?? createMemoryCoordinator();
   const issueTxVerifier: IssueTxVerifier = options?.issueTxVerifier ?? verifyIssueTxViaRpc;
+  const depositTxVerifier: DepositTxVerifier = options?.depositTxVerifier ?? verifyUsdcDepositTxViaRpc;
   const chain = network === 'mainnet' ? CHAINS.hskMainnet : CHAINS.hskTestnet;
   const onchain: WorkspaceOnchainInfo = {
     network,
@@ -417,6 +524,27 @@ export function createAppWithEngine(
     if (!hasOwnerCredential(c)) {
       throw new Error('OWNER_CREDENTIAL_REQUIRED');
     }
+  };
+
+  /** Reject cross-origin or non-JSON form POSTs on cookie-authenticated CIBA decision endpoints (CSRF guard). */
+  const assertSameOriginJson = (c: { req: { url: string; header: (name: string) => string | undefined } }): Response | null => {
+    const origin = c.req.header('Origin');
+    if (origin) {
+      let normalized = '';
+      try {
+        normalized = new URL(origin).origin;
+      } catch {
+        return Response.json({ error: 'ORIGIN_MISMATCH' }, { status: 403 });
+      }
+      if (normalized !== resolveOrigin(c.req.url)) {
+        return Response.json({ error: 'ORIGIN_MISMATCH' }, { status: 403 });
+      }
+    }
+    const contentType = c.req.header('Content-Type');
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+      return Response.json({ error: 'UNSUPPORTED_CONTENT_TYPE' }, { status: 415 });
+    }
+    return null;
   };
 
   const mcpContext = (reqUrl: string, requesterVerified = false): McpContext => ({
@@ -665,16 +793,57 @@ export function createAppWithEngine(
     );
   });
 
+  // Owner credential rotation ("Sign out all other devices"): rotates mapae_owner cookie & session token, keeping ONLY the current device signed in
+  app.post('/api/v1/owner/rotate', async (c) => {
+    if (workspaceId === 'default') return c.json({ error: 'OWNER_CREDENTIAL_REQUIRED' }, 401);
+    requireOwnerCredential(c);
+    engine.verifyOwnerSession(c.req.header('X-Mapae-Owner-Session'));
+    const nextCookieSecret = `ownc_${randomHex(16)}`;
+    store.setOwnerCookieSecret(nextCookieSecret);
+    const nextSessionToken = engine.rotateOwnerSessionToken();
+    const boundAddr = store.getOwnerWalletAddress();
+    if (boundAddr) {
+      await coordinator.updateWalletSecret({
+        address: boundAddr,
+        workspaceId,
+        ownerCookieSecret: nextCookieSecret,
+      });
+    }
+    const body = Response.json({
+      ok: true,
+      workspaceId,
+      ownerSessionToken: nextSessionToken,
+      workspace: buildWorkspace(c.req.url),
+    });
+    return withOwnerWorkspaceCookies(body, c.req.raw, workspaceId, nextCookieSecret);
+  });
+
   app.post('/api/v1/mapae/:id/approve', async (c) => {
     const id = c.req.param('id');
     const ownerSession = c.req.header('X-Mapae-Owner-Session');
+    engine.verifyOwnerSession(ownerSession);
     const body = await c.req.json().catch(() => ({}));
     const override = resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw });
+    const driftOverride = body.driftThresholdBps !== undefined ? assertDriftThresholdBps(body.driftThresholdBps) : undefined;
     const hskIssueTxHash = normalizeOptionalTxHash(body.hskIssueTxHash);
     const ownerWalletAddress = normalizeOptionalAddress(body.ownerWalletAddress);
     const existing = engine.snapshot().mapaes[id];
+    if (!existing) return c.json({ error: 'MAPAE_NOT_FOUND' }, 404);
+
+    // Compute exact expected merchant scope Merkle root matching ApprovePassPage & PendingRow
+    const meta = store.snapshot().mandateMeta[id];
+    const scopePayTos =
+      meta?.allowedMerchants && meta.allowedMerchants.length > 0
+        ? meta.allowedMerchants
+            .map((name) => Object.values(DEMO_MERCHANTS).find((m) => m.name === name)?.payTo)
+            .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        : Object.values(DEMO_MERCHANTS)
+            .filter((m) => existing.allowedCategories.includes(m.category))
+            .map((m) => m.payTo);
+    const expectedScopeHash = computeMerchantScopeHash(scopePayTos);
+
     let hskIssueTxVerified: boolean | undefined;
-    if (hskIssueTxHash && onchain.registryAddress && existing) {
+    if (hskIssueTxHash && onchain.registryAddress) {
       try {
         hskIssueTxVerified = await issueTxVerifier({
           chainId: onchain.chainId,
@@ -683,7 +852,7 @@ export function createAppWithEngine(
           expectedOwner: ownerWalletAddress,
           expectedAgentSigner: existing.disposablePassAddress ?? '',
           maxBudgetUsdcMicros: override?.budgetUsdcMicros ?? existing.budgetUsdcMicros,
-          expectedScopeHash: null,
+          expectedScopeHash,
         });
       } catch {
         hskIssueTxVerified = false;
@@ -691,16 +860,90 @@ export function createAppWithEngine(
     } else if (hskIssueTxHash) {
       hskIssueTxVerified = false;
     }
-    const record = engine.approveMapae(ownerSession, id, override?.budgetKrw, override?.budgetUsdcMicros);
-    if (hskIssueTxHash || ownerWalletAddress) {
-      engine.attachPassMetadata(id, {
-        hskIssueTxHash,
-        hskIssueTxVerified,
-        ownerWalletAddress,
-      });
+
+    const anchorReqId = existing.requestId ?? `req_${existing.mandateId.slice(2, 34).toLowerCase()}`;
+    let anchorClaimed = false;
+    if (hskIssueTxHash && (hskIssueTxVerified === true || engine.mode === 'LIVE')) {
+      const anchor = await coordinator.claimAnchorTx({ txHash: hskIssueTxHash, requestId: anchorReqId });
+      if (!anchor.ok) return c.json({ error: 'ANCHOR_TX_ALREADY_USED' }, 409);
+      anchorClaimed = true;
     }
-    await indexProxyToken(record);
-    return c.json({ mapae: engine.snapshot().mapaes[id] ?? record, workspace: buildWorkspace(c.req.url) });
+    const releaseAnchor = async () => {
+      if (anchorClaimed && hskIssueTxHash) {
+        await coordinator.releaseAnchorTx({ txHash: hskIssueTxHash, requestId: anchorReqId }).catch(() => undefined);
+      }
+    };
+
+    // If this pending pass originated from an external CIBA / MCP mapae_request, claim & finalize it so the polling AI assistant receives its proxyToken!
+    let cibaClaimed = false;
+    if (existing.requestId) {
+      try {
+        await coordinator.claimApproval({ requestId: existing.requestId, approvedWorkspaceId: workspaceId });
+        cibaClaimed = true;
+      } catch (err) {
+        await releaseAnchor();
+        throw err;
+      }
+    }
+
+    let record;
+    try {
+      record = engine.approveMapae(
+        ownerSession,
+        id,
+        override?.budgetKrw,
+        override?.budgetUsdcMicros,
+        undefined,
+        undefined,
+        driftOverride,
+      );
+      if (hskIssueTxHash || ownerWalletAddress) {
+        engine.attachPassMetadata(id, {
+          hskIssueTxHash,
+          hskIssueTxVerified,
+          ownerWalletAddress,
+        });
+      }
+      await indexProxyToken(record);
+    } catch (err) {
+      if (cibaClaimed && existing.requestId) {
+        await coordinator.releaseApproval({ requestId: existing.requestId }).catch(() => undefined);
+      }
+      await releaseAnchor();
+      throw err;
+    }
+
+    if (cibaClaimed && existing.requestId) {
+      try {
+        const updatedRecord = engine.snapshot().mapaes[id] ?? record;
+        await coordinator.finalizeApproval({
+          requestId: existing.requestId,
+          approvedWorkspaceId: workspaceId,
+          mandateId: updatedRecord.mandateId,
+          proxyToken: updatedRecord.proxyToken!,
+          hskIssueTxHash: updatedRecord.hskIssueTxHash ?? null,
+          ...(typeof updatedRecord.hskIssueTxVerified === 'boolean'
+            ? { hskIssueTxVerified: updatedRecord.hskIssueTxVerified }
+            : {}),
+          ownerWalletAddress: updatedRecord.ownerWalletAddress ?? null,
+          approvedBudgetKrw: updatedRecord.budgetKrw,
+          approvedCapUsd: Number((Number(updatedRecord.budgetUsdcMicros) / 1_000_000).toFixed(2)),
+          mandateExpiresAt: updatedRecord.expiresAt,
+        });
+      } catch (err) {
+        engine.revokeAndPropagate(ownerSession, id);
+        await releaseAnchor();
+        throw err;
+      }
+    }
+
+    const updated = engine.snapshot().mapaes[id] ?? record;
+    // External CIBA passes deliver mpt_ exclusively to the polling AI assistant (never echo raw proxyToken back to the browser)
+    return c.json({
+      mapae: existing.requestId ? toPublicMapaeView(updated) : updated,
+      cibaDelivered: Boolean(existing.requestId),
+      workspace: buildWorkspace(c.req.url),
+    });
   });
 
   // In-app AI Assistant Purchase Simulator: owner triggers the bound AI assistant to quote & pay using its server-side scoped proxyToken (human NEVER pastes raw tokens!)
@@ -823,18 +1066,52 @@ export function createAppWithEngine(
   });
 
   app.post('/api/v1/wallets/:id/fund', async (c) => {
-    if (engine.mode === 'LIVE') {
-      return c.json({ error: 'FUND_FORBIDDEN_IN_LIVE_MODE' }, 403);
-    }
     engine.verifyOwnerSession(c.req.header('X-Mapae-Owner-Session'));
     const body = await c.req.json();
     const txHash = normalizeOptionalTxHash(body.txHash);
     const senderAddress = normalizeOptionalAddress(body.senderAddress);
-    if (senderAddress) {
-      store.markWalletSiweBound(senderAddress);
+
+    // Path A: Real on-chain ERC-20 USDC deposit — server independently verifies receipt + Transfer log + 1-time replay lock
+    if (txHash) {
+      const chainId = Number(body.chainId);
+      if (!Number.isSafeInteger(chainId) || !(chainId in DEPOSIT_CHAIN_CONFIG)) {
+        return c.json({ error: 'UNSUPPORTED_DEPOSIT_CHAIN' }, 400);
+      }
+      const verified = await depositTxVerifier({ chainId, txHash, expectedSender: senderAddress });
+      if (!verified.verified) {
+        return c.json({ error: 'ONCHAIN_DEPOSIT_UNVERIFIED' }, 400);
+      }
+      const claim = await coordinator.claimDepositTx({ chainId, txHash, workspaceId });
+      if (!claim.ok) {
+        return c.json({ error: 'DEPOSIT_TX_ALREADY_USED' }, 409);
+      }
+      try {
+        const wallet = store.fundWallet(c.req.param('id'), verified.amountUsd, {
+          txHash,
+          chainId,
+          sender: verified.from,
+        });
+        return c.json({
+          wallet,
+          txHash,
+          chainId,
+          verifiedOnchain: true,
+          creditedAmountUsd: verified.amountUsd,
+          sender: verified.from,
+          workspace: buildWorkspace(c.req.url),
+        });
+      } catch (err) {
+        await coordinator.releaseDepositTx({ chainId, txHash, workspaceId }).catch(() => undefined);
+        throw err;
+      }
+    }
+
+    // Path B: Wallet-free sandbox test credit (strictly forbidden in LIVE mode)
+    if (engine.mode === 'LIVE') {
+      return c.json({ error: 'FUND_FORBIDDEN_IN_LIVE_MODE' }, 403);
     }
     const wallet = store.fundWallet(c.req.param('id'), Number(body.amountUsd));
-    return c.json({ wallet, txHash, workspace: buildWorkspace(c.req.url) });
+    return c.json({ wallet, txHash: null, verifiedOnchain: false, workspace: buildWorkspace(c.req.url) });
   });
 
   app.post('/api/v1/rails/:id/toggle', (c) => {
@@ -1129,6 +1406,8 @@ export function createAppWithEngine(
   });
 
   app.post('/api/v1/approve/drift/:driftId/decision', async (c) => {
+    const csrfErr = assertSameOriginJson(c);
+    if (csrfErr) return csrfErr;
     const driftId = c.req.param('driftId');
     const body = (await c.req.json().catch(() => ({}))) as { decision?: unknown };
     const decision = body.decision;
@@ -1182,6 +1461,8 @@ export function createAppWithEngine(
   });
 
   app.post('/api/v1/approve/:requestId/decision', async (c) => {
+    const csrfErr = assertSameOriginJson(c);
+    if (csrfErr) return csrfErr;
     const requestId = c.req.param('requestId');
     if (!REQUEST_ID_PARAM_RE.test(requestId)) return c.json({ error: 'APPROVAL_REQUEST_NOT_FOUND' }, 404);
     // Only an EXISTING owner workspace holding its real owner credential may decide (never the default workspace,
@@ -1229,6 +1510,9 @@ export function createAppWithEngine(
     if (budgetOverride !== undefined && budgetOverride > pre.budgetKrw) {
       return c.json({ error: 'INVALID_BUDGET_EXCEEDS_REQUEST' }, 400);
     }
+    const requestedDriftBps = pre.driftThresholdBps ?? 500;
+    const driftOverride =
+      body.driftThresholdBps !== undefined ? assertDriftThresholdBps(body.driftThresholdBps) : requestedDriftBps;
     // Optional scope tightening: categories must stay within the requested scope; merchants must be known
     const categoriesOverride = normalizeAllowedCategories(body.allowedCategories);
     if (categoriesOverride && categoriesOverride.some((cat) => !pre.allowedCategories.includes(cat))) {
@@ -1305,6 +1589,7 @@ export function createAppWithEngine(
           budgetInput?.budgetUsdcMicros,
           ttlOverride,
           categoriesOverride,
+          driftOverride,
         );
         engine.attachPassMetadata(local.mandateId, {
           requestId,
@@ -1326,6 +1611,7 @@ export function createAppWithEngine(
               ? { budgetUsdcMicros: exactRequestMicros }
               : {}),
           ttlHours: ttlOverride ?? claimed.ttlHours,
+          driftThresholdBps: driftOverride,
           disposablePassAddress: claimed.disposablePassAddress || null,
           passSalt: requestId,
           requestId,
@@ -1811,6 +2097,7 @@ export interface WorkspaceRuntimeConfig {
   allowPriceMutationHook: boolean;
   coordinator: CoordinatorApi;
   issueTxVerifier?: IssueTxVerifier;
+  depositTxVerifier?: DepositTxVerifier;
 }
 
 export interface WorkspaceRuntime {
@@ -1882,6 +2169,7 @@ export function createWorkspaceRuntime(
     allowPriceMutationHook: cfg.allowPriceMutationHook,
     coordinator: cfg.coordinator,
     issueTxVerifier: cfg.issueTxVerifier,
+    depositTxVerifier: cfg.depositTxVerifier,
   });
   return { engine, workspaceStore: wsStore, app };
 }

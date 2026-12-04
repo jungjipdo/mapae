@@ -274,7 +274,7 @@ async function run() {
     });
     assert.equal(unauth.status, 401);
 
-    // Owner approves -> mints mpt_ once
+    // Owner approves from Console -> finalizes CIBA (never echoes raw mpt_ to browser) -> stdio MCP pulls token via mapae_poll_approval!
     const appJson = await (await fetch(`${BASE}/api/v1/mapae/${mandate.mandateId}/approve`, {
       method: 'POST',
       headers: {
@@ -284,8 +284,14 @@ async function run() {
       },
       body: JSON.stringify({}),
     })).json();
-    const proxyToken = appJson.mapae.proxyToken;
-    assert.ok(proxyToken.startsWith('mpt_'));
+    assert.equal(appJson.cibaDelivered, true, 'Console approve must finalize CIBA request');
+    assert.equal(appJson.mapae.proxyToken, undefined, 'CIBA Console approve must never echo raw proxyToken to browser');
+    const polled = await mcp.call('tools/call', {
+      name: 'mapae_poll_approval',
+      arguments: { requestId: mandate.requestId, pollToken: mandate.pollToken },
+    });
+    const proxyToken = polled.result?.structuredContent?.proxyToken;
+    assert.ok(proxyToken?.startsWith('mpt_'), `Expected mpt_ from mapae_poll_approval, got: ${JSON.stringify(polled)}`);
 
     // Ensure raw proxyToken NEVER leaks in owner workspace & WS_B NEVER sees WS_A's mandate!
     const pubA = await (await fetch(`${BASE}/api/v1/workspace`, { headers: { Cookie: ownerA.cookieHeader } })).text();

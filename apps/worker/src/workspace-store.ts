@@ -29,6 +29,11 @@ export interface WorkspaceWallet {
   asset: 'USDC' | 'USDT' | 'HSK';
   balanceUsd: number;
   reservedUsd: number;
+  /** Portion of balanceUsd backed by server-verified on-chain ERC-20 USDC Transfer receipts */
+  verifiedOnchainDepositUsd?: number;
+  lastDepositTxHash?: string;
+  lastDepositChainId?: number;
+  lastDepositSender?: string;
   supportedRails: PaymentRailKind[];
   connected: boolean;
 }
@@ -359,12 +364,13 @@ export function createInitialWallets(
         id: 'w-safe-hsk',
         label: 'Mapae Vault',
         kind: 'Session Vault',
-        address: '0x8432…0b00',
-        chainName: 'HashKey Chain',
+        address: '0x5F2B9B6f3274396698cD533c20002158D9bB95e8',
+        chainName: 'Ethereum Sepolia · HSK 177',
         chainId: hskChainId,
         asset: 'USDC',
         balanceUsd: 2000.0,
         reservedUsd: 0,
+        verifiedOnchainDepositUsd: 0,
         supportedRails: ['HSP Stablecoin', 'EIP-3009 Gasless', 'HTTP 402', 'Standing Mandate', 'Chainlink CCIP'],
         connected: true,
       },
@@ -372,12 +378,13 @@ export function createInitialWallets(
         id: 'w-base-reserve',
         label: 'Reserve Vault',
         kind: 'Session Vault',
-        address: '0x90F7…b906',
+        address: '0x5F2B9B6f3274396698cD533c20002158D9bB95e8',
         chainName: 'Base Sepolia',
         chainId: 84532,
         asset: 'USDC',
         balanceUsd: 2150.0,
         reservedUsd: 0,
+        verifiedOnchainDepositUsd: 0,
         supportedRails: ['EIP-3009 Gasless', 'Chainlink CCIP'],
         connected: false,
       },
@@ -1467,7 +1474,7 @@ export class WorkspaceStore {
       categories:
         meta.categories !== undefined
           ? meta.categories
-          : prev?.categories ?? (parent ? [...parent.categories] : ['Data API', 'Commerce']),
+          : prev?.categories ?? (parent ? [...parent.categories] : []),
       reservedUsd: meta.reservedUsd ?? prev?.reservedUsd ?? 0,
       expiresLabel: meta.expiresLabel ?? prev?.expiresLabel,
     };
@@ -1586,7 +1593,11 @@ export class WorkspaceStore {
     return target;
   }
 
-  fundWallet(walletId: string, amountUsd: number): WorkspaceWallet {
+  fundWallet(
+    walletId: string,
+    amountUsd: number,
+    onchainProof?: { txHash: string; chainId: number; sender: string },
+  ): WorkspaceWallet {
     const cents = Math.round(Number(amountUsd) * 100);
     if (!Number.isSafeInteger(cents) || cents < 1) {
       throw new Error('INVALID_AMOUNT_USD');
@@ -1599,6 +1610,13 @@ export class WorkspaceStore {
       throw new Error('AMOUNT_OUT_OF_RANGE');
     }
     target.balanceUsd = nextCents / 100;
+    if (onchainProof) {
+      const prevVerifiedCents = Math.round((target.verifiedOnchainDepositUsd ?? 0) * 100);
+      target.verifiedOnchainDepositUsd = (prevVerifiedCents + cents) / 100;
+      target.lastDepositTxHash = onchainProof.txHash;
+      target.lastDepositChainId = onchainProof.chainId;
+      target.lastDepositSender = onchainProof.sender;
+    }
     this.markDirty();
     return target;
   }
@@ -1750,8 +1768,9 @@ export class WorkspaceStore {
         const meta = this.state.mandateMeta[m.mandateId];
         const assistantId = meta?.assistantId ?? resolveAssistantId(m.assistantName);
         const categories =
-          meta?.categories ??
-          Array.from(new Set(m.allowedCategories.map((c) => mapCategoryLabel(c))));
+          meta?.categories && meta.categories.length > 0
+            ? meta.categories
+            : Array.from(new Set(m.allowedCategories.map((c) => mapCategoryLabel(c))));
         const capUsd = microsToUsd(m.budgetUsdcMicros);
         const spentUsd = microsToUsd(m.spentUsdcMicros);
         const expiresMs = Date.parse(m.expiresAt);
@@ -1943,12 +1962,13 @@ export class WorkspaceStore {
         : recordedTimestamps[recordedTimestamps.length - 1] ??
           (legacyWithin24h > 0 ? legacyExtra?.lastCallIso : undefined);
 
+      const everConnected = !showSample && (legacyExtra?.calls ?? 0) > 0;
       return {
         id: tpl.id,
         name: tpl.name,
         vendor: tpl.vendor,
         surface: tpl.surface,
-        status: calls24h > 0 ? 'Connected' : 'Ready',
+        status: calls24h > 0 || everConnected ? 'Connected' : 'Ready',
         tokenPreview: activeToken,
         activePasses: activeMandates.length,
         calls24h,
@@ -1962,9 +1982,10 @@ export class WorkspaceStore {
     // Append dynamic Custom MCP Client row ONLY when an unmatched external client actually interacted
     const customHasActivity =
       !showSample &&
-      ((this.state.connectionCallTimestamps?.['conn-custom'] ?? []).some(
-        (ts) => Number.isFinite(Date.parse(ts)) && Date.parse(ts) >= cutoff24h,
-      ) ||
+      ((this.state.connectionExtraCalls['conn-custom']?.calls ?? 0) > 0 ||
+        (this.state.connectionCallTimestamps?.['conn-custom'] ?? []).some(
+          (ts) => Number.isFinite(Date.parse(ts)) && Date.parse(ts) >= cutoff24h,
+        ) ||
         mandates.some((m) => m.assistantId === 'conn-custom'));
     if (customHasActivity) {
       connections.push(

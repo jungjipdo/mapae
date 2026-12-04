@@ -485,11 +485,11 @@ export function LandingPage({
                 </div>
                 <div>
                   <dt className="text-[13px] text-[#9aa0ae]">
-                    {isKo ? '전 체인 즉시 잠금' : 'All-chain lock'}
+                    {isKo ? '멀티체인 잠금 구조' : 'Cross-chain lock'}
                   </dt>
                   <dd className="mt-1 text-[22px] font-semibold text-[#7492ff] sm:text-[24px]">CCIP</dd>
                   <p className="mt-0.5 text-[11.5px] leading-snug text-[#8b92a3]">
-                    {isKo ? '잠금 시 타 체인 동시 차단' : 'Blocks spend on all chains'}
+                    {isKo ? '온체인 패스 철회 시 타 체인 차단' : 'Mirror stop on on-chain revoke'}
                   </p>
                 </div>
               </dl>
