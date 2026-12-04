@@ -2540,4 +2540,222 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     const newCookieCheck = await cluster.request('/api/v1/workspace', { headers: { Cookie: rotatedCookie } });
     expect(newCookieCheck.status).toBe(200);
   });
+
+  it('supports 6-digit PWA pairing codes + URL paste extraction + per-workspace isolated on-chain vault settlement & gasless withdrawal', async () => {
+    let vaultUsdcMicros = 1_000_000n; // $1.00 USDC on Sepolia
+    const fakeTxHash = `0x${'ab'.repeat(32)}` as Hex;
+    const fakeWithdrawTxHash = `0x${'cd'.repeat(32)}` as Hex;
+
+    const cluster = createLocalMapaeCluster({
+      origin: ORIGIN,
+      onchainBalanceReader: async () => [
+        {
+          chainId: 11155111,
+          name: 'Ethereum Sepolia',
+          shortName: 'Sepolia',
+          hspNetwork: 'sepolia',
+          usdcAddress: '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238',
+          explorerUrl: 'https://sepolia.etherscan.io',
+          balanceMicros: vaultUsdcMicros.toString(),
+          balanceUsd: Number((Number(vaultUsdcMicros) / 1_000_000).toFixed(4)),
+          gaslessEip3009: true,
+          minOrderUsd: 0.03,
+          rpcOk: true,
+        },
+        {
+          chainId: 84532,
+          name: 'Base Sepolia',
+          shortName: 'Base Sepolia',
+          hspNetwork: 'base-sepolia',
+          usdcAddress: '0x036cbd53842c5426634e7929541ec2318f3dcf7e',
+          explorerUrl: 'https://sepolia.basescan.org',
+          balanceMicros: '0',
+          balanceUsd: 0,
+          gaslessEip3009: true,
+          minOrderUsd: 0.03,
+          rpcOk: true,
+        },
+      ],
+      liveHspFactory: ({ chainId }) =>
+        ({
+          mode: 'LIVE',
+          createOrder: async (params: any) => ({
+            orderId: `flw_live_${Date.now().toString(36)}`,
+            merchantId: params.merchantId,
+            merchantName: params.merchantName,
+            category: params.category,
+            itemSummary: params.itemSummary,
+            amountKrw: params.amountKrw,
+            amountUsdcMicros: String(Math.round(Number(params.amountUsd) * 1_000_000)),
+            payTo: params.payTo,
+            quotedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            mode: 'LIVE',
+            hspFlowId: `flw_live_${chainId}`,
+            hspChainId: chainId,
+            hspNetwork: 'sepolia',
+          }),
+          executeSettlement: async (params: any) => {
+            const spent = BigInt(params.quote.amountUsdcMicros) + 125n; // tiny relayer fee
+            vaultUsdcMicros = vaultUsdcMicros > spent ? vaultUsdcMicros - spent : 0n;
+            const isWithdraw = params.quote.merchantId === 'vault_withdraw';
+            return {
+              ok: true,
+              mode: 'LIVE',
+              steps: [
+                { step: 'create_order', status: 'ok', detail: 'ok', at: new Date().toISOString() },
+                { step: 'get_order', status: 'ok', detail: 'ok', at: new Date().toISOString() },
+                { step: 'prepare_payment', status: 'ok', detail: 'ok', at: new Date().toISOString() },
+                { step: 'eip712_sign', status: 'ok', detail: 'ok', at: new Date().toISOString() },
+                { step: 'finalize_payment', status: 'ok', detail: 'ok', at: new Date().toISOString() },
+                { step: 'submit_payment', status: 'ok', detail: 'ok', at: new Date().toISOString() },
+                { step: 'query_payment', status: 'ok', detail: 'payment-finalized', at: new Date().toISOString() },
+              ],
+              settledAmountKrw: params.quote.amountKrw,
+              settledAmountUsdcMicros: spent.toString(),
+              eip712Digest: `0x${'11'.repeat(32)}` as Hex,
+              settlementTxHash: isWithdraw ? fakeWithdrawTxHash : fakeTxHash,
+            };
+          },
+        }) as unknown as HspAdapter,
+    });
+
+    const ownerA = await bootstrapOwner(cluster);
+    const ownerB = await bootstrapOwner(cluster);
+
+    // 1. 6-digit numeric pairing code (with space formatting) + URL paste extraction + 410 replay
+    const pair1Res = await cluster.request('/api/v1/pair/create', {
+      method: 'POST',
+      headers: { Cookie: ownerA.cookie },
+    });
+    expect(pair1Res.status).toBe(201);
+    const pair1 = (await pair1Res.json()) as { code: string; shortCode: string; pairUrl: string };
+    expect(pair1.shortCode).toMatch(/^\d{6}$/);
+
+    const formattedShort = `${pair1.shortCode.slice(0, 3)} ${pair1.shortCode.slice(3)}`;
+    const claimShort = await cluster.request('/api/v1/pair/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: formattedShort }),
+    });
+    expect(claimShort.status).toBe(200);
+    expect(((await claimShort.json()) as any).workspaceId).toBe(ownerA.workspaceId);
+
+    // Re-claiming same 6-digit code MUST return 410 PAIRING_ALREADY_CLAIMED
+    const replayShort = await cluster.request('/api/v1/pair/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: pair1.shortCode }),
+    });
+    expect(replayShort.status).toBe(410);
+    expect(((await replayShort.json()) as any).error).toBe('PAIRING_ALREADY_CLAIMED');
+
+    // Full URL pasted into claim box also extracts pair_... cleanly
+    const pair2 = (await (await cluster.request('/api/v1/pair/create', {
+      method: 'POST',
+      headers: { Cookie: ownerA.cookie },
+    })).json()) as { pairUrl: string };
+    const claimUrl = await cluster.request('/api/v1/pair/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: `  ${pair2.pairUrl}  ` }),
+    });
+    expect(claimUrl.status).toBe(200);
+
+    // 2. Per-workspace isolated vault address is unique per workspace and readable via /api/v1/vault/onchain-balances
+    const balA = (await (await cluster.request('/api/v1/vault/onchain-balances', {
+      headers: { Cookie: ownerA.cookie },
+    })).json()) as any;
+    const balB = (await (await cluster.request('/api/v1/vault/onchain-balances', {
+      headers: { Cookie: ownerB.cookie },
+    })).json()) as any;
+    expect(balA.workspaceVaultAddress).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    expect(balB.workspaceVaultAddress).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    expect(balA.workspaceVaultAddress.toLowerCase()).not.toBe(balB.workspaceVaultAddress.toLowerCase());
+    expect(balA.totalUsdcUsd).toBe(1);
+
+    // 3. Create & approve pass -> Base Sepolia ($0 balance) rejects 402 INSUFFICIENT_ONCHAIN_USDC -> Sepolia ($1 balance) settles live on-chain & deducts balance!
+    const createRes = await cluster.request('/api/v1/mapae', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerA.cookie },
+      body: JSON.stringify({
+        assistantName: 'OpenAI dots',
+        task: 'Live on-chain micro purchase',
+        capUsd: 0.5,
+        allowedCategories: ['shopping', 'review_api'],
+      }),
+    });
+    const mandateId = ((await createRes.json()) as any).mapae.mandateId as string;
+    await cluster.request(`/api/v1/mapae/${mandateId}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerA.cookie, 'X-Mapae-Owner-Session': ownerA.ownerSessionToken },
+      body: JSON.stringify({}),
+    });
+
+    const emptyChainPay = await cluster.request(`/api/v1/mapae/${mandateId}/onchain-pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerA.cookie, 'X-Mapae-Owner-Session': ownerA.ownerSessionToken },
+      body: JSON.stringify({ merchantId: 'homecraft', sku: 'hc-sensor-mini', chainId: 84532 }),
+    });
+    expect(emptyChainPay.status).toBe(402);
+    expect(((await emptyChainPay.json()) as any).error).toBe('INSUFFICIENT_ONCHAIN_USDC');
+
+    const livePay = await cluster.request(`/api/v1/mapae/${mandateId}/onchain-pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerA.cookie, 'X-Mapae-Owner-Session': ownerA.ownerSessionToken },
+      body: JSON.stringify({ merchantId: 'homecraft', sku: 'hc-sensor-mini', chainId: 11155111 }),
+    });
+    expect(livePay.status).toBe(200);
+    const livePayJson = (await livePay.json()) as any;
+    expect(livePayJson.ok).toBe(true);
+    expect(livePayJson.settlementTxHash).toBe(fakeTxHash);
+    expect(livePayJson.explorerTxUrl).toBe(`https://sepolia.etherscan.io/tx/${fakeTxHash}`);
+    expect(livePayJson.remainingChainUsdcUsd).toBeLessThan(0.91);
+    const liveActivity = livePayJson.workspace.activities.find((a: any) => a.settlementTx === fakeTxHash);
+    expect(liveActivity).toBeTruthy();
+    expect(liveActivity.env).toBe('Live');
+    expect(liveActivity.settlementChainId).toBe(11155111);
+
+    // 4. Withdrawal requires SIWE-bound wallet (403 before SIWE, 200 after SIWE!)
+    const withdrawNoSiwe = await cluster.request('/api/v1/vault/withdraw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerA.cookie, 'X-Mapae-Owner-Session': ownerA.ownerSessionToken },
+      body: JSON.stringify({ chainId: 11155111 }),
+    });
+    expect(withdrawNoSiwe.status).toBe(403);
+    expect(((await withdrawNoSiwe.json()) as any).error).toBe('SIWE_REQUIRED_FOR_WITHDRAWAL');
+
+    const account = privateKeyToAccount('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
+    const nonceJson = (await (await cluster.request('/api/v1/auth/wallet-siwe/nonce', { method: 'POST' })).json()) as any;
+    const msg = String(nonceJson.messageTemplate)
+      .replace('{address}', account.address)
+      .replace('{issuedAt}', new Date().toISOString());
+    const siweRes = await cluster.request('/api/v1/auth/wallet-siwe/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerA.cookie },
+      body: JSON.stringify({
+        address: account.address,
+        message: msg,
+        signature: await account.signMessage({ message: msg }),
+        nonce: nonceJson.nonce,
+      }),
+    });
+    expect(siweRes.status).toBe(200);
+    const siweCookie = cookieHeaderFrom(siweRes);
+    const siweSess = ((await (await cluster.request('/api/v1/owner/session', {
+      method: 'POST',
+      headers: { Cookie: siweCookie },
+    })).json()) as any).ownerSessionToken as string;
+
+    const withdrawOk = await cluster.request('/api/v1/vault/withdraw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: siweCookie, 'X-Mapae-Owner-Session': siweSess },
+      body: JSON.stringify({ chainId: 11155111 }),
+    });
+    expect(withdrawOk.status).toBe(200);
+    const wJson = (await withdrawOk.json()) as any;
+    expect(wJson.ok).toBe(true);
+    expect(wJson.txHash).toBe(fakeWithdrawTxHash);
+    expect(String(wJson.toAddress).toLowerCase()).toBe(account.address.toLowerCase());
+  });
 });

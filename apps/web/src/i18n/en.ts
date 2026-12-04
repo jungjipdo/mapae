@@ -670,7 +670,7 @@ export const en: LocaleDict = {
     dateRange: 'Date range',
   },
   guide: {
-    button: 'Guide & Architecture',
+    button: 'Guide / Architecture',
     mobileButton: 'Guide',
     title: 'Mapae Guide',
     dismissForever: "Don't show again",

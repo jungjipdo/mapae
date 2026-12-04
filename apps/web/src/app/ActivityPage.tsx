@@ -10,6 +10,7 @@ import {
   localizeRelativeTime,
   useI18n,
 } from '../i18n';
+import { explorerTxUrlForChain } from '../lib/wallet';
 import { AssistantLogo, outcomeTone, StatusChip } from '../ui';
 import type { ActivityFilters, SnapshotMutation } from './AppShell';
 import { presentPaymentChannel } from './passKit';
@@ -68,10 +69,22 @@ function ActivityDrawer({
   ] as const;
   const sandboxOffchain = activity.env === 'Sandbox';
   const offchainLabel = t.v2.honest.sandboxOffchain;
-  const references: Array<[string, string | null, boolean]> = [
-    ['EIP-712 Digest', activity.eip712Digest, false],
-    ['Settlement Tx', activity.settlementTx ?? (sandboxOffchain ? offchainLabel : null), sandboxOffchain && !activity.settlementTx],
-    ['HSK Anchor Tx', activity.hskAnchorTx ?? (sandboxOffchain ? offchainLabel : null), sandboxOffchain && !activity.hskAnchorTx],
+  const isRealTx = (v: string | null | undefined): v is string =>
+    typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v);
+  const references: Array<[string, string | null, boolean, string | null]> = [
+    ['EIP-712 Digest', activity.eip712Digest, false, null],
+    [
+      'Settlement Tx',
+      activity.settlementTx ?? (sandboxOffchain ? offchainLabel : null),
+      sandboxOffchain && !activity.settlementTx,
+      isRealTx(activity.settlementTx) ? explorerTxUrlForChain(activity.settlementChainId, activity.settlementTx) : null,
+    ],
+    [
+      'HSK Anchor Tx',
+      activity.hskAnchorTx ?? (sandboxOffchain ? offchainLabel : null),
+      sandboxOffchain && !activity.hskAnchorTx,
+      isRealTx(activity.hskAnchorTx) ? `https://hashkey.blockscout.com/tx/${activity.hskAnchorTx}` : null,
+    ],
   ];
 
   useEffect(() => {
@@ -91,8 +104,11 @@ function ActivityDrawer({
       <div className="flex h-full min-w-0 flex-col">
         <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-4 sm:px-6">
           <div className="min-w-0">
-            <div className="mb-2">
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
               <StatusChip label={localizeOutcome(activity.outcome, locale)} tone={outcomeTone(activity.outcome)} />
+              {activity.env === 'Live' && (
+                <StatusChip label={locale === 'ko' ? '실제 온체인' : 'Live On-Chain'} tone="accent" />
+              )}
             </div>
             <h2 id="activity-detail-title" className="wrap-break-word text-lg font-semibold">
               {localizeDynamicText(activity.item, locale)}
@@ -149,12 +165,24 @@ function ActivityDrawer({
           </section>
 
           <dl className="space-y-3 border-t border-line pt-4">
-            {references.map(([label, value, simulated]) => (
+            {references.map(([label, value, simulated, explorerUrl]) => (
               <div key={label}>
                 <dt className="text-sm text-muted">{label}</dt>
                 {simulated ? (
                   <dd className="mt-1" data-sandbox-offchain="true">
                     <StatusChip label={value ?? offchainLabel} tone="neutral" />
+                  </dd>
+                ) : explorerUrl && value ? (
+                  <dd className="tnum mt-0.5 wrap-anywhere font-mono text-sm">
+                    <a
+                      href={explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-accent underline-offset-2 hover:underline"
+                    >
+                      <span>{value}</span>
+                      <ArrowUpRight size={14} className="shrink-0" aria-hidden="true" />
+                    </a>
                   </dd>
                 ) : (
                   <dd className="tnum mt-0.5 wrap-anywhere font-mono text-sm">{value ?? '—'}</dd>

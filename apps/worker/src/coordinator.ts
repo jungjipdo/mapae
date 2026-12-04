@@ -155,6 +155,7 @@ interface OAuthTokenFamilyRecord {
 
 export interface DevicePairingRecord {
   code: string;
+  shortCode?: string;
   workspaceId: string;
   ownerCookieSecret: string;
   createdAt: string;
@@ -243,6 +244,7 @@ const K = {
   access: (hash: string) => `coord:v2:oauth_access:${hash}`,
   refresh: (hash: string) => `coord:v2:oauth_refresh:${hash}`,
   pair: (code: string) => `coord:v2:pair:${code}`,
+  pairShort: (shortCode: string) => `coord:v2:pair_short:${shortCode}`,
   wallet: (addr: string) => `coord:v2:wallet:${addr}`,
   nonce: (nonce: string) => `coord:v2:siwe_nonce:${nonce}`,
   driftIdx: (workspaceId: string, mandateId: string, orderId: string) =>
@@ -268,6 +270,8 @@ const PREFIX = {
 const REQUEST_ID_RE = /^req_[a-f0-9]{32}$/;
 const DRIFT_ID_RE = /^drift_[a-f0-9]{32}$/;
 const PAIR_CODE_RE = /^pair_[a-f0-9]{24}$/;
+const PAIR_SHORT_RE = /^\d{6}$/;
+const PAIR_URL_EXTRACT_RE = /\/pair\/(pair_[a-f0-9]{24})(?:[/?#]|$)/i;
 const WORKSPACE_ID_RE = /^[a-zA-Z0-9_-]{3,48}$/;
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
 
@@ -428,7 +432,10 @@ export class MapaeCoordinator implements CoordinatorApi {
       }
       const pairs = await this.storage.list<DevicePairingRecord>(PREFIX.pair, PRUNE_BATCH);
       for (const [k, p] of pairs) {
-        if (Date.parse(p.expiresAt) + 3600 * 1000 <= now) del.push(k);
+        if (Date.parse(p.expiresAt) + 3600 * 1000 <= now) {
+          del.push(k);
+          if (p.shortCode) del.push(K.pairShort(p.shortCode));
+        }
       }
       const nonces = await this.storage.list<{ expiresAt: string }>(PREFIX.nonce, PRUNE_BATCH);
       for (const [k, n] of nonces) {
@@ -960,13 +967,32 @@ export class MapaeCoordinator implements CoordinatorApi {
 
   // ---------------- Cross-device pairing ----------------
 
+  private async mintUniqueShortCode(): Promise<string> {
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      const candidate = String(buf[0] % 1_000_000).padStart(6, '0');
+      const existingCode = await this.storage.get<string>(K.pairShort(candidate));
+      if (!existingCode) return candidate;
+      const existingRec = await this.storage.get<DevicePairingRecord>(K.pair(existingCode));
+      if (!existingRec || existingRec.claimed || Date.parse(existingRec.expiresAt) <= Date.now()) {
+        return candidate;
+      }
+    }
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return String(buf[0] % 1_000_000).padStart(6, '0');
+  }
+
   createPairing(args: { workspaceId: string; ownerCookieSecret: string }): Promise<DevicePairingRecord> {
     return this.exclusive(async () => {
       if (!WORKSPACE_ID_RE.test(args.workspaceId)) throw new CoordinatorError('INVALID_WORKSPACE_ID');
       const now = Date.now();
       await this.maybePrune();
+      const shortCode = await this.mintUniqueShortCode();
       const rec: DevicePairingRecord = {
         code: `pair_${randomHex(12)}`,
+        shortCode,
         workspaceId: args.workspaceId,
         ownerCookieSecret: args.ownerCookieSecret,
         createdAt: new Date(now).toISOString(),
@@ -974,16 +1000,36 @@ export class MapaeCoordinator implements CoordinatorApi {
         claimed: false,
       };
       await this.storage.put(K.pair(rec.code), rec);
+      await this.storage.put(K.pairShort(shortCode), rec.code);
       return rec;
     });
   }
 
   claimPairing(args: { code: string }): Promise<DevicePairingRecord> {
     return this.exclusive(async () => {
-      if (typeof args.code !== 'string' || !PAIR_CODE_RE.test(args.code)) {
+      if (typeof args.code !== 'string') {
         throw new CoordinatorError('PAIRING_NOT_FOUND', 404);
       }
-      const rec = await this.storage.get<DevicePairingRecord>(K.pair(args.code));
+      const trimmed = args.code.trim();
+      let resolvedCode = '';
+      const urlMatch = PAIR_URL_EXTRACT_RE.exec(trimmed);
+      if (urlMatch) {
+        resolvedCode = urlMatch[1].toLowerCase();
+      } else if (PAIR_CODE_RE.test(trimmed.toLowerCase())) {
+        resolvedCode = trimmed.toLowerCase();
+      } else {
+        const compactDigits = trimmed.replace(/[\s-]+/g, '');
+        if (PAIR_SHORT_RE.test(compactDigits)) {
+          const mapped = await this.storage.get<string>(K.pairShort(compactDigits));
+          if (mapped && PAIR_CODE_RE.test(mapped)) {
+            resolvedCode = mapped;
+          }
+        }
+      }
+      if (!resolvedCode || !PAIR_CODE_RE.test(resolvedCode)) {
+        throw new CoordinatorError('PAIRING_NOT_FOUND', 404);
+      }
+      const rec = await this.storage.get<DevicePairingRecord>(K.pair(resolvedCode));
       if (!rec) throw new CoordinatorError('PAIRING_NOT_FOUND', 404);
       if (rec.claimed) throw new CoordinatorError('PAIRING_ALREADY_CLAIMED', 410);
       if (Date.parse(rec.expiresAt) <= Date.now()) {

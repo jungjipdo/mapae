@@ -1,4 +1,4 @@
-import type { Hex } from 'viem';
+import type { Address, Hex } from 'viem';
 import {
   horseGradeForBudgetKrw,
   krwToUsdcMicros,
@@ -16,6 +16,8 @@ import {
   computeMerkleRoot,
   deriveDisposablePassAddress,
   deriveDisposablePassPrivateKey,
+  deriveWorkspaceVaultAddress,
+  deriveWorkspaceVaultPrivateKey,
   deterministicBytes32,
   generateProxyToken,
   randomHex,
@@ -366,6 +368,19 @@ export class MapaeEngine {
   /** Derive a fresh disposable pass address for a salt (e.g. a CIBA requestId). Key never leaves this process. */
   previewDisposablePassAddress(salt: string): string {
     return this.derivePassAddress(salt);
+  }
+
+  /** Public EVM address of this workspace's isolated on-chain Mapae Vault. */
+  getWorkspaceVaultAddress(workspaceId: string): Address {
+    return deriveWorkspaceVaultAddress(this.vaultSecret(), workspaceId);
+  }
+
+  /**
+   * Transient per-workspace Vault signer key for LIVE EIP-3009 gasless settlement / withdrawal.
+   * SECURITY: strictly in-process inside MapaeSignerDO — NEVER log, persist, or return.
+   */
+  getWorkspaceVaultPrivateKey(workspaceId: string): Hex {
+    return deriveWorkspaceVaultPrivateKey(this.vaultSecret(), workspaceId);
   }
 
   isKnownProxyToken(proxyToken: string): boolean {
@@ -848,6 +863,10 @@ export class MapaeEngine {
     proxyToken: string;
     driftApprovalId?: string;
     idempotencyKey?: string;
+    /** Optional LIVE HSP adapter override (used for real on-chain per-workspace vault settlements) */
+    hspOverride?: HspAdapter;
+    /** Skip sandbox pool balance reservation when real on-chain USDC balance was verified via RPC */
+    skipWalletPoolHook?: boolean;
   }): Promise<PaymentReceipt> {
     const normalizedIdempotencyKey =
       typeof params.idempotencyKey === 'string' && params.idempotencyKey.trim().length > 0
@@ -868,6 +887,8 @@ export class MapaeEngine {
       merchant?.items.some((i) => i.title === quote.itemSummary && i.microFoldable) ??
       quote.category === 'review_api';
 
+    const activeHsp = params.hspOverride ?? this.hsp;
+    const effectiveMode = activeHsp.mode;
     const effectiveAmountKrw = quote.liveMerchantAmountKrw ?? quote.amountKrw;
     const effectiveAmountMicros =
       effectiveAmountKrw === quote.amountKrw
@@ -891,8 +912,10 @@ export class MapaeEngine {
         amountUsdcMicros: effectiveAmountMicros,
         decision,
         reason,
-        mode: this.hsp.mode,
+        mode: effectiveMode,
         hspSteps,
+        ...(quote.hspChainId ? { settlementChainId: quote.hspChainId } : {}),
+        ...(quote.hspFlowId ? { hspFlowId: quote.hspFlowId } : {}),
         createdAt: new Date().toISOString(),
         microFoldable: false,
       };
@@ -990,7 +1013,7 @@ export class MapaeEngine {
     }
 
     const effectiveAmountUsd = Number((Number(effectiveAmountMicros) / 1_000_000).toFixed(2));
-    if (this.policyHooks?.reservePayment) {
+    if (!params.skipWalletPoolHook && this.policyHooks?.reservePayment) {
       const policyErr = this.policyHooks.reservePayment({
         mandateId,
         quote,
@@ -1020,24 +1043,26 @@ export class MapaeEngine {
         node.spentUsdcMicros = (BigInt(node.spentUsdcMicros) - reservedMicros).toString();
       }
       delete this.state.consumedOrders[quote.orderId];
-      this.policyHooks?.releasePayment?.({
-        mandateId,
-        quote,
-        reservedUsd: reservedWalletUsd,
-      });
+      if (!params.skipWalletPoolHook) {
+        this.policyHooks?.releasePayment?.({
+          mandateId,
+          quote,
+          reservedUsd: reservedWalletUsd,
+        });
+      }
       this.markDirty();
     };
 
     // Per-mandate isolated signer: the disposable pass key is derived in-process for this settlement only
-    // (never persisted, logged, or returned). LIVE HSP flows keep using the HSP-registered signer.
+    // (never persisted, logged, or returned). LIVE HSP flows sign with the configured LIVE signer / workspace vault.
     const passSignerKey: Hex | undefined =
-      this.hsp.mode === 'SANDBOX'
+      effectiveMode === 'SANDBOX'
         ? deriveDisposablePassPrivateKey(this.vaultSecret(), this.state.passSalts?.[mandateId] ?? mandateId)
         : undefined;
 
     let exec;
     try {
-      exec = await this.hsp.executeSettlement({
+      exec = await activeHsp.executeSettlement({
         mandateId: mandateId as Hex,
         quote,
         passSignerKey,
@@ -1063,26 +1088,43 @@ export class MapaeEngine {
               return 'DRIFT_APPROVAL_TERMS_CHANGED';
             }
           }
-          // If LIVE get_order returned a larger authoritative amount than initially reserved, check delta against cap!
+          // If LIVE prepare_payment returned a larger authoritative amount (e.g. tiny EIP-3009 gasless relayer fee <= $0.01), check delta against cap!
           const liveMicrosBig = BigInt(liveAmountMicros);
           if (liveMicrosBig > reservedMicros) {
             const deltaMicros = liveMicrosBig - reservedMicros;
             const deltaKrw = Math.max(0, liveAmountKrw - reservedKrw);
-            for (const node of chain) {
-              if (
-                BigInt(node.spentUsdcMicros) + deltaMicros > BigInt(node.budgetUsdcMicros) ||
-                node.spentKrw + deltaKrw > node.budgetKrw
-              ) {
-                return 'EXCEEDS_MAPAE_CAP_ON_LIVE_QUOTE';
+            const isTinyRelayerFee =
+              effectiveMode === 'LIVE' &&
+              deltaMicros <= 10_000n &&
+              liveMicrosBig <= (reservedMicros * 102n) / 100n + 500n;
+            if (!isTinyRelayerFee) {
+              for (const node of chain) {
+                if (
+                  BigInt(node.spentUsdcMicros) + deltaMicros > BigInt(node.budgetUsdcMicros) ||
+                  node.spentKrw + deltaKrw > node.budgetKrw
+                ) {
+                  return 'EXCEEDS_MAPAE_CAP_ON_LIVE_QUOTE';
+                }
               }
+              for (const node of chain) {
+                node.spentUsdcMicros = (BigInt(node.spentUsdcMicros) + deltaMicros).toString();
+                node.spentKrw += deltaKrw;
+              }
+              reservedMicros = liveMicrosBig;
+              reservedKrw = liveAmountKrw;
+              this.markDirty();
+            } else {
+              // Account relayer fee up to remaining cap cleanly without rejecting a tight exact-cap pass
+              for (const node of chain) {
+                const capMicros = BigInt(node.budgetUsdcMicros);
+                const nextMicros = BigInt(node.spentUsdcMicros) + deltaMicros;
+                node.spentUsdcMicros = (nextMicros > capMicros ? capMicros : nextMicros).toString();
+                node.spentKrw = Math.min(node.budgetKrw, node.spentKrw + deltaKrw);
+              }
+              reservedMicros = liveMicrosBig;
+              reservedKrw = liveAmountKrw;
+              this.markDirty();
             }
-            for (const node of chain) {
-              node.spentUsdcMicros = (BigInt(node.spentUsdcMicros) + deltaMicros).toString();
-              node.spentKrw += deltaKrw;
-            }
-            reservedMicros = liveMicrosBig;
-            reservedKrw = liveAmountKrw;
-            this.markDirty();
           }
           return null;
         },
@@ -1151,15 +1193,15 @@ export class MapaeEngine {
 
     const decision: PaymentReceipt['decision'] = microFoldable ? 'auto_settled' : 'settled';
     const isSandbox = exec.mode === 'SANDBOX';
-    const onchainAnchored = !isSandbox && Boolean(exec.hskAnchorTxHash);
+    const onchainAnchored = !isSandbox && Boolean(exec.settlementTxHash || exec.hskAnchorTxHash);
     const settledReason = isSandbox
       ? microFoldable
         ? SANDBOX_SETTLED_REASON_AUTO
         : SANDBOX_SETTLED_REASON_HSP
       : microFoldable
-        ? 'Auto-settled within delegated cap'
+        ? 'Settled on-chain via HSP EIP-3009 (auto)'
         : onchainAnchored
-          ? 'Settled via HSP · HSK anchored'
+          ? 'Settled on-chain via HSP EIP-3009'
           : 'Settled via HSP';
     const receipt: PaymentReceipt = {
       receiptId: `rcpt_${Date.now().toString(36)}_${randomHex(3)}`,
@@ -1177,6 +1219,8 @@ export class MapaeEngine {
       hspSteps: exec.steps,
       eip712Digest: exec.eip712Digest,
       onchainAnchored,
+      ...(quote.hspChainId ? { settlementChainId: quote.hspChainId } : {}),
+      ...(quote.hspFlowId ? { hspFlowId: quote.hspFlowId } : {}),
       ...(isSandbox
         ? {
             ...(exec.sandboxSettlementRef ? { sandboxSettlementRef: exec.sandboxSettlementRef } : {}),
@@ -1191,12 +1235,14 @@ export class MapaeEngine {
       microFoldable,
     };
     this.state.receipts.unshift(receipt);
-    this.policyHooks?.commitPayment?.({
-      mandateId,
-      quote,
-      reservedUsd: reservedWalletUsd,
-      settledUsd: Number((Number(finalMicros) / 1_000_000).toFixed(2)),
-    });
+    if (!params.skipWalletPoolHook) {
+      this.policyHooks?.commitPayment?.({
+        mandateId,
+        quote,
+        reservedUsd: reservedWalletUsd,
+        settledUsd: Number((Number(finalMicros) / 1_000_000).toFixed(2)),
+      });
+    }
     this.markDirty();
 
     this.logEvent(

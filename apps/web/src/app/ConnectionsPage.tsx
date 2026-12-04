@@ -329,11 +329,12 @@ function ConfigurationDrawer({
 type PairState =
   | { kind: 'idle' }
   | { kind: 'loading' }
-  | { kind: 'ready'; code: string; pairUrl: string; expiresAt: string; qr: string | null }
+  | { kind: 'ready'; code: string; shortCode: string | null; pairUrl: string; expiresAt: string; qr: string | null }
   | { kind: 'error' };
 
 function CrossDeviceSyncPanel({ mutate }: { mutate: SnapshotMutation }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isKo = locale === 'ko';
   const [pair, setPair] = useState<PairState>({ kind: 'idle' });
   const [siwe, setSiwe] = useState<{ kind: 'idle' | 'signing' | 'done' | 'error'; message?: string }>({
     kind: 'idle',
@@ -351,6 +352,7 @@ function CrossDeviceSyncPanel({ mutate }: { mutate: SnapshotMutation }) {
     setPair({
       kind: 'ready',
       code: res.data.code,
+      shortCode: res.data.shortCode ?? null,
       pairUrl: res.data.pairUrl,
       expiresAt: res.data.expiresAt,
       qr,
@@ -461,6 +463,19 @@ function CrossDeviceSyncPanel({ mutate }: { mutate: SnapshotMutation }) {
             />
           )}
           <div className="min-w-0 flex-1 space-y-2">
+            {pair.shortCode && (
+              <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent/30 bg-accent/[0.06] px-2.5 py-1.5">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-muted">
+                    {isKo ? 'PWA 앱용 6자리 코드' : '6-digit code (PWA)'}
+                  </div>
+                  <code className="tnum font-mono text-[18px] font-semibold tracking-[0.14em] text-ink">
+                    {pair.shortCode.slice(0, 3)} {pair.shortCode.slice(3)}
+                  </code>
+                </div>
+                <CopyButton text={pair.shortCode} compact />
+              </div>
+            )}
             <div className="flex min-w-0 items-center gap-1 rounded-[8px] border border-line bg-soft/50 py-1 pl-2 pr-1">
               <code className="min-w-0 flex-1 font-mono text-[12px] wrap-anywhere text-ink" data-pair-url={pair.pairUrl}>
                 {pair.pairUrl}

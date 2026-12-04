@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
 import { shortHex } from '../data/liveProof';
-import type { MandateItem, WalletAccount, WorkspaceSnapshot } from '../domain/types';
+import type { LiveOnchainChainBalance, MandateItem, WalletAccount, WorkspaceSnapshot } from '../domain/types';
 import { formatUsd, localizeDynamicText, useI18n } from '../i18n';
 import {
   connectWalletAndReadBalances,
   depositUsdcToVaultOnchain,
   discoverWallets,
+  explorerAddressUrlForChain,
   signWorkspaceSiweOnce,
   SUPPORTED_DEPOSIT_NETWORKS,
   type DiscoveredWallet,
   type OnchainWalletSnapshot,
+  type SupportedDepositChainId,
+  type SupportedEip3009UsdcChainId,
 } from '../lib/wallet';
 import { AssistantLogo, StatusChip } from '../ui';
 import type { SnapshotMutation } from './AppShell';
@@ -41,21 +44,31 @@ function chainLabel({ chainName, chainId }: WalletAccount): string {
   return chainName === 'HashKey Chain' ? `HSK ${chainId}` : chainName;
 }
 
+const EIP3009_CHAIN_IDS: readonly SupportedEip3009UsdcChainId[] = [11155111, 84532, 133, 421614];
+
 function DepositVaultDialog({
   wallet,
+  vaultReceiver,
+  initialMode,
+  initialChainId,
   ownerWalletAddress,
   connectedWallet,
   onchainInfo,
   onConnectWeb3,
+  onRefreshLiveBalances,
   mutate,
   busy,
   close,
 }: {
   wallet: WalletAccount;
+  vaultReceiver: string;
+  initialMode?: 'onchain' | 'sandbox';
+  initialChainId?: SupportedEip3009UsdcChainId;
   ownerWalletAddress?: string | null;
   connectedWallet: DiscoveredWallet | null;
   onchainInfo: OnchainWalletSnapshot | null;
-  onConnectWeb3: (chainId: 11155111 | 84532 | 177) => Promise<DiscoveredWallet | null>;
+  onConnectWeb3: (chainId: SupportedDepositChainId) => Promise<DiscoveredWallet | null>;
+  onRefreshLiveBalances: () => Promise<void>;
   mutate: SnapshotMutation;
   busy: boolean;
   close: () => void;
@@ -65,8 +78,8 @@ function DepositVaultDialog({
   const hasBrowserWallet =
     Boolean(connectedWallet) ||
     (typeof window !== 'undefined' && Boolean((window as unknown as { ethereum?: unknown }).ethereum));
-  const [mode, setMode] = useState<'onchain' | 'sandbox'>(hasBrowserWallet ? 'onchain' : 'sandbox');
-  const [depositChainId, setDepositChainId] = useState<11155111 | 84532>(11155111);
+  const [mode, setMode] = useState<'onchain' | 'sandbox'>(initialMode ?? (hasBrowserWallet ? 'onchain' : 'sandbox'));
+  const [depositChainId, setDepositChainId] = useState<SupportedEip3009UsdcChainId>(initialChainId ?? 11155111);
   const [amount, setAmount] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -75,6 +88,7 @@ function DepositVaultDialog({
 
   const selectedNet =
     SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === depositChainId) ?? SUPPORTED_DEPOSIT_NETWORKS[0];
+  const targetReceiver = /^0x[0-9a-fA-F]{40}$/.test(vaultReceiver) ? vaultReceiver : selectedNet.vaultReceiver;
   const cents = Math.round(Number(amount) * 100);
   const validAmount = cents >= 1 && Number.isSafeInteger(cents + Math.round(wallet.balanceUsd * 100));
 
@@ -137,6 +151,7 @@ function DepositVaultDialog({
         wallet: activeWallet,
         chainId: depositChainId,
         amountUsd: cents / 100,
+        vaultReceiver: targetReceiver,
       });
       setTxResult({ txHash: res.txHash, explorerTxUrl: res.explorerTxUrl });
       await mutate(
@@ -147,9 +162,10 @@ function DepositVaultDialog({
             asset: 'USDC',
             senderAddress: res.ownerAddress,
           }),
-        isKo ? '온체인 USDC 입금이 확인되어 볼트에 반영되었습니다' : 'On-chain USDC deposit confirmed in vault',
+        isKo ? '온체인 USDC 입금이 확인되어 전용 볼트에 반영되었습니다' : 'On-chain USDC deposit confirmed in your vault',
       );
       void onConnectWeb3(depositChainId);
+      void onRefreshLiveBalances();
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'DEPOSIT_FAILED';
       if (raw.startsWith('WALLET_TX_PENDING:')) {
@@ -246,7 +262,7 @@ function DepositVaultDialog({
                 {isKo ? '입금 체인 · 토큰 선택' : 'Deposit network & asset'}
               </span>
               <div className="grid grid-cols-2 gap-2">
-                {([11155111, 84532] as const).map((cid) => {
+                {EIP3009_CHAIN_IDS.map((cid) => {
                   const cfg = SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === cid)!;
                   const active = depositChainId === cid;
                   return (
@@ -261,8 +277,8 @@ function DepositVaultDialog({
                         active ? 'border-accent bg-accent/[0.06] text-ink' : 'border-line bg-soft/35 text-ink-2 hover:bg-soft'
                       }`}
                     >
-                      <div className="text-[13.5px] font-semibold">{cfg.name}</div>
-                      <div className="mt-0.5 text-[12px] text-muted">USDC (ERC-20 · Chain {cfg.chainId})</div>
+                      <div className="text-[13px] font-semibold">{cfg.shortName}</div>
+                      <div className="mt-0.5 text-[11.5px] text-muted">USDC · EIP-3009 ({cfg.chainId})</div>
                     </button>
                   );
                 })}
@@ -279,8 +295,11 @@ function DepositVaultDialog({
                 </span>
               </div>
               <div className="mt-1.5 flex items-center justify-between gap-2">
-                <span className="text-muted">{isKo ? '볼트 수취 주소 (테스트넷 EOA)' : 'Vault receiver (testnet EOA)'}</span>
-                <code className="font-mono text-ink-2">{shortHex(selectedNet.vaultReceiver, 6, 4)}</code>
+                <span className="text-muted">{isKo ? '내 전용 Mapae 볼트 주소' : 'Your workspace vault address'}</span>
+                <span className="inline-flex items-center gap-1">
+                  <code className="font-mono text-ink-2">{shortHex(targetReceiver, 6, 4)}</code>
+                  <CopyButton text={targetReceiver} compact />
+                </span>
               </div>
               {selectedNet.usdcAddress && (
                 <div className="mt-1 flex items-center justify-between gap-2">
@@ -290,8 +309,8 @@ function DepositVaultDialog({
               )}
               <p className="mt-2 border-t border-line/70 pt-2 text-[11.5px] leading-relaxed text-muted">
                 {isKo
-                  ? '전송 완료 후 서버가 해당 체인 RPC에서 ERC-20 Transfer 영수증을 독립 검증한 금액만 볼트에 반영합니다(테스트넷 전용).'
-                  : 'After broadcast, the Worker independently verifies the on-chain ERC-20 Transfer receipt via RPC before crediting (testnet only).'}
+                  ? '입금한 USDC는 이 워크스페이스 전용 볼트에만 보관되며, AI 비서 실제 온체인 결제($0.03+) 또는 내 지갑 출금 시 가스비 없이(EIP-3009) 즉시 사용됩니다.'
+                  : 'Deposited USDC lives strictly in your workspace vault and settles gaslessly via EIP-3009 ($0.03+ orders or 1-click withdrawal back to your wallet).'}
               </p>
             </div>
           </div>
@@ -432,25 +451,123 @@ function ScopedPassesSection({ mandates }: { mandates: MandateItem[] }) {
 export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
   const { locale, t } = useI18n();
   const isKo = locale === 'ko';
-  const [depositWalletId, setDepositWalletId] = useState<string | null>(null);
+  const [depositConfig, setDepositConfig] = useState<{
+    walletId: string;
+    initialMode?: 'onchain' | 'sandbox';
+    initialChainId?: SupportedEip3009UsdcChainId;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<'vault' | 'passes'>('vault');
-  const [selectedChain, setSelectedChain] = useState<11155111 | 84532 | 177>(11155111);
+  const [selectedChain, setSelectedChain] = useState<SupportedDepositChainId>(11155111);
   const [connectedWallet, setConnectedWallet] = useState<DiscoveredWallet | null>(null);
   const [onchainInfo, setOnchainInfo] = useState<OnchainWalletSnapshot | null>(null);
   const [web3Loading, setWeb3Loading] = useState(false);
   const [web3Error, setWeb3Error] = useState<string | null>(null);
 
+  const [liveChains, setLiveChains] = useState<LiveOnchainChainBalance[]>(snapshot.liveOnchainBalances ?? []);
+  const [liveVaultAddr, setLiveVaultAddr] = useState<string>(snapshot.workspaceVaultAddress ?? '');
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [withdrawChainId, setWithdrawChainId] = useState<SupportedEip3009UsdcChainId | null>(null);
+  const [withdrawBusy, setWithdrawBusy] = useState(false);
+  const [withdrawResult, setWithdrawResult] = useState<{ ok: boolean; msg: string; explorerTxUrl?: string | null } | null>(null);
+  const didAutoFetchRef = useRef(false);
+
   const sandbox = snapshot.env === 'Sandbox';
-  const selectedWallet = snapshot.wallets.find(({ id }) => id === depositWalletId);
+  const selectedWallet = depositConfig ? snapshot.wallets.find(({ id }) => id === depositConfig.walletId) : undefined;
   const vaultSummary = computeVaultSummary(snapshot);
+  const displayVaultAddress = liveVaultAddr || snapshot.workspaceVaultAddress || snapshot.wallets[0]?.address || '';
+  const displayLiveChains: LiveOnchainChainBalance[] =
+    liveChains.length > 0
+      ? liveChains
+      : (snapshot.liveOnchainBalances && snapshot.liveOnchainBalances.length > 0
+          ? snapshot.liveOnchainBalances
+          : EIP3009_CHAIN_IDS.map((cid) => {
+              const net = SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === cid)!;
+              return {
+                chainId: cid,
+                name: net.name,
+                shortName: net.shortName,
+                hspNetwork: cid === 11155111 ? 'sepolia' : cid === 84532 ? 'base-sepolia' : cid === 133 ? 'hashkey-testnet' : 'arbitrum-sepolia',
+                usdcAddress: net.usdcAddress ?? '',
+                explorerUrl: net.explorerUrl,
+                balanceMicros: '0',
+                balanceUsd: 0,
+                gaslessEip3009: true,
+                minOrderUsd: 0.03,
+                rpcOk: true,
+              };
+            }));
+  const liveTotalUsdc = Number(
+    displayLiveChains.reduce((sum, ch) => sum + (ch.rpcOk ? ch.balanceUsd : 0), 0).toFixed(4),
+  );
+
+  const refreshLiveBalances = useCallback(async () => {
+    setLiveLoading(true);
+    try {
+      const res = await mapaeClient.fetchLiveOnchainBalances();
+      if (res.ok) {
+        let nextChains = res.data.chains;
+        const vaultAddr = res.data.workspaceVaultAddress;
+        // Browser-side CORS fallback for chains whose public RPC WAFs Cloudflare Worker egress (e.g. testnet.hsk.xyz has ACAO: *)
+        const failedChains = nextChains.filter((c) => !c.rpcOk && c.chainId === 133 && /^0x[0-9a-fA-F]{40}$/.test(vaultAddr));
+        if (failedChains.length > 0) {
+          const padded = vaultAddr.replace(/^0x/i, '').toLowerCase().padStart(64, '0');
+          const resolved = await Promise.all(
+            nextChains.map(async (c) => {
+              if (c.rpcOk || c.chainId !== 133) return c;
+              try {
+                const rpcRes = await fetch('https://testnet.hsk.xyz', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'eth_call',
+                    params: [{ to: c.usdcAddress, data: `0x70a08231${padded}` }, 'latest'],
+                  }),
+                  signal: AbortSignal.timeout(4000),
+                });
+                const json = (await rpcRes.json()) as { result?: string };
+                if (typeof json.result === 'string' && json.result.startsWith('0x')) {
+                  const raw = json.result.length > 2 ? BigInt(json.result) : 0n;
+                  return {
+                    ...c,
+                    balanceMicros: raw.toString(),
+                    balanceUsd: Number((Number(raw) / 1_000_000).toFixed(4)),
+                    rpcOk: true,
+                  };
+                }
+              } catch {
+                // keep existing state
+              }
+              return c;
+            }),
+          );
+          nextChains = resolved;
+        }
+        setLiveChains(nextChains);
+        setLiveVaultAddr(vaultAddr);
+        if (res.data.workspace) {
+          await mutate(async () => res.data.workspace!);
+        }
+      }
+    } finally {
+      setLiveLoading(false);
+    }
+  }, [mutate]);
+
+  useEffect(() => {
+    if (didAutoFetchRef.current) return;
+    didAutoFetchRef.current = true;
+    void refreshLiveBalances();
+  }, [refreshLiveBalances]);
 
   const stats = [
-    [t.wallets.availableInVault, formatUsd(vaultSummary.availableInVault)],
+    [isKo ? '실제 온체인 볼트 잔액' : 'Live on-chain vault USDC', `${liveTotalUsdc.toFixed(2)} USDC`],
     [t.wallets.allocatedToPasses, formatUsd(vaultSummary.allocatedPassReserve)],
     [t.wallets.activePassesCount, count(vaultSummary.activePassesCount)],
   ] as const;
 
-  async function handleConnectWeb3(chainId: 11155111 | 84532 | 177): Promise<DiscoveredWallet | null> {
+  async function handleConnectWeb3(chainId: SupportedDepositChainId): Promise<DiscoveredWallet | null> {
     setWeb3Loading(true);
     setWeb3Error(null);
     try {
@@ -479,6 +596,51 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
       return null;
     } finally {
       setWeb3Loading(false);
+    }
+  }
+
+  async function handleWithdraw(chainId: SupportedEip3009UsdcChainId) {
+    if (withdrawBusy || busy) return;
+    setWithdrawBusy(true);
+    setWithdrawChainId(chainId);
+    setWithdrawResult(null);
+    try {
+      let latestRes: Awaited<ReturnType<typeof mapaeClient.withdrawVaultUsdc>> | null = null;
+      await mutate(async (current) => {
+        latestRes = await mapaeClient.withdrawVaultUsdc(current, chainId);
+        return latestRes.workspace ?? current;
+      });
+      if (latestRes && (latestRes as { ok: boolean }).ok) {
+        const okRes = latestRes as { withdrawnUsd?: number; toAddress?: string; explorerTxUrl?: string | null };
+        setWithdrawResult({
+          ok: true,
+          msg: isKo
+            ? `${(okRes.withdrawnUsd ?? 0).toFixed(2)} USDC를 ${shortHex(okRes.toAddress ?? '', 6, 4)} 지갑으로 가스리스 출금했습니다.`
+            : `Withdrew ${(okRes.withdrawnUsd ?? 0).toFixed(2)} USDC gaslessly to ${shortHex(okRes.toAddress ?? '', 6, 4)}.`,
+          explorerTxUrl: okRes.explorerTxUrl,
+        });
+        void refreshLiveBalances();
+      } else {
+        const errCode = (latestRes as { error?: string } | null)?.error ?? 'WITHDRAW_FAILED';
+        setWithdrawResult({
+          ok: false,
+          msg:
+            errCode === 'SIWE_REQUIRED_FOR_WITHDRAWAL'
+              ? isKo
+                ? '먼저 좌측 하단 "계정 · 모바일 QR"에서 지갑 1회 서명(SIWE)으로 본인 지갑을 바인딩해 주세요.'
+                : 'Bind your owner wallet via 1-time SIWE sign-in (Account & QR) before withdrawing.'
+              : errCode === 'WITHDRAW_AMOUNT_TOO_SMALL' || errCode === 'INSUFFICIENT_WITHDRAWABLE_USDC'
+                ? isKo
+                  ? '출금 가능한 최소 잔액($0.03 + 릴레이어 수수료)이 부족합니다.'
+                  : 'Insufficient withdrawable USDC (minimum $0.03 plus small relayer fee).'
+                : isKo
+                  ? `온체인 출금에 실패했습니다 (${errCode}).`
+                  : `On-chain withdrawal failed (${errCode}).`,
+        });
+      }
+    } finally {
+      setWithdrawBusy(false);
+      setWithdrawChainId(null);
     }
   }
 
@@ -511,7 +673,185 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
         ))}
       </dl>
 
-      {/* Real Web3 Wallet & Live On-Chain Chain/Token Balance Inspector */}
+      {/* Primary Section: Real Per-Workspace On-Chain Vault (Live RPC Balances · Gasless EIP-3009 Settlement · 1-Click Withdrawal) */}
+      <section
+        aria-labelledby="live-onchain-vault-heading"
+        data-testid="live-onchain-vault"
+        className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card"
+      >
+        <header className="flex flex-col gap-3 border-b border-line px-4 py-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:px-5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="live-onchain-vault-heading" className="text-[16px] font-semibold text-ink">
+                {isKo ? '실제 온체인 Mapae 볼트 (실시간 잔액)' : 'Live On-Chain Mapae Vault (Real RPC Balance)'}
+              </h2>
+              <StatusChip
+                label={liveTotalUsdc > 0 ? (isKo ? '온체인 결제 준비됨' : 'Ready for live pay') : isKo ? '입금 대기' : 'Awaiting deposit'}
+                tone={liveTotalUsdc > 0 ? 'money' : 'neutral'}
+              />
+            </div>
+            <p className="mt-1 text-[13px] leading-relaxed text-muted">
+              {isKo
+                ? '이 워크스페이스 전용 온체인 볼트 주소입니다. Ethereum Sepolia USDC를 입금하면 가스비 없이(EIP-3009) $0.03부터 실제 온체인 차감 결제와 출금이 즉시 동작합니다.'
+                : 'Your isolated per-workspace EVM vault. Deposit Ethereum Sepolia USDC to run real gasless EIP-3009 on-chain settlements ($0.03+) or withdraw back to your wallet with 0 ETH gas.'}
+            </p>
+            {displayVaultAddress && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12.5px]">
+                <span className="text-muted">{isKo ? '전용 볼트 주소:' : 'Vault address:'}</span>
+                <code
+                  data-testid="workspace-vault-address"
+                  className="max-w-full break-all rounded-[6px] border border-line bg-soft/60 px-2 py-0.5 font-mono text-[11.5px] text-ink sm:text-[12px]"
+                >
+                  {displayVaultAddress}
+                </code>
+                <CopyButton text={displayVaultAddress} compact />
+                <a
+                  href={explorerAddressUrlForChain(11155111, displayVaultAddress)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-accent hover:underline"
+                >
+                  <span>Sepolia</span>
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </a>
+                <a
+                  href={explorerAddressUrlForChain(84532, displayVaultAddress)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-accent hover:underline"
+                >
+                  <span>Base</span>
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </a>
+                <a
+                  href={explorerAddressUrlForChain(133, displayVaultAddress)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-accent hover:underline"
+                >
+                  <span>HSK 133</span>
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </a>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            <button
+              type="button"
+              data-testid="refresh-live-vault"
+              disabled={liveLoading}
+              onClick={() => void refreshLiveBalances()}
+              className={actionClass}
+            >
+              {liveLoading ? (
+                <Loader2 size={14} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>{isKo ? '잔액 조회' : 'Refresh'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="open-live-deposit-btn"
+              disabled={busy}
+              onClick={() =>
+                setDepositConfig({
+                  walletId: snapshot.wallets[0]?.id ?? 'w-safe-hsk',
+                  initialMode: 'onchain',
+                  initialChainId: 11155111,
+                })
+              }
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-ink px-4 text-[13.5px] font-medium text-card hover:opacity-90 disabled:opacity-50"
+            >
+              <Plus size={15} strokeWidth={1.6} aria-hidden="true" />
+              <span>{isKo ? '실제 USDC 입금' : 'Deposit USDC'}</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="grid grid-cols-1 divide-y divide-line sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+          {displayLiveChains.map((ch, idx) => {
+            const cid = ch.chainId as SupportedEip3009UsdcChainId;
+            const canWithdraw = ch.rpcOk && ch.balanceUsd >= 0.04;
+            const isWithdrawingThis = withdrawBusy && withdrawChainId === cid;
+            return (
+              <div
+                key={ch.chainId}
+                data-live-chain={ch.chainId}
+                className={`flex min-w-0 flex-col justify-between gap-3 p-4 ${idx >= 2 ? 'sm:border-t sm:border-line lg:border-t-0' : ''} ${idx % 2 === 1 ? 'sm:border-l sm:border-line' : ''}`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[13.5px] font-semibold text-ink">{ch.shortName}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-muted">#{ch.chainId}</span>
+                  </div>
+                  <div className={`tnum mt-1.5 text-[20px] font-semibold tracking-[-0.02em] ${ch.balanceUsd > 0 ? 'text-money' : 'text-ink'}`}>
+                    {ch.rpcOk ? `${ch.balanceUsd.toFixed(2)} USDC` : isKo ? 'RPC 확인 중' : 'RPC error'}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-muted">
+                    {isKo ? 'EIP-3009 가스리스 · $0.03+' : 'Gasless EIP-3009 · $0.03+'}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setDepositConfig({
+                        walletId: cid === 84532 ? 'w-base-reserve' : 'w-safe-hsk',
+                        initialMode: 'onchain',
+                        initialChainId: cid,
+                      })
+                    }
+                    className="inline-flex h-8 flex-1 items-center justify-center rounded-[8px] border border-line-strong bg-card px-2.5 text-[12.5px] font-medium text-ink hover:bg-soft disabled:opacity-50"
+                  >
+                    {isKo ? '입금' : 'Deposit'}
+                  </button>
+                  {canWithdraw && (
+                    <button
+                      type="button"
+                      disabled={withdrawBusy || busy}
+                      onClick={() => void handleWithdraw(cid)}
+                      className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-[8px] border border-line-strong bg-soft/60 px-2.5 text-[12.5px] font-medium text-ink hover:bg-soft disabled:opacity-50"
+                    >
+                      {isWithdrawingThis && <Loader2 size={12} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />}
+                      <span>{isKo ? '출금' : 'Withdraw'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <footer className="border-t border-line bg-side/40 px-4 py-2.5 text-[12px] leading-relaxed text-muted sm:px-5">
+          {isKo
+            ? '실제 결제 가능 범위: Sepolia · Base Sepolia · HashKey Testnet(133) · Arbitrum Sepolia USDC는 가스비 없이 실시간 차감 및 주문 확정이 가능하며, HashKey Mainnet(177)은 결제 패스 온체인 앵커링(MapaeRegistry.issue)에 사용됩니다.'
+            : 'Live settlement rails: Sepolia, Base Sepolia, HashKey Testnet (133), and Arbitrum Sepolia support real gasless EIP-3009 USDC orders ($0.03+); HashKey Mainnet (177) anchors passes via MapaeRegistry.issue().'}
+        </footer>
+
+        {withdrawResult && (
+          <div
+            role="status"
+            className={`border-t border-line px-4 py-3 text-[13px] sm:px-5 ${withdrawResult.ok ? 'bg-money/[0.06] text-money' : 'bg-down/[0.06] text-down'}`}
+          >
+            <span>{withdrawResult.msg}</span>
+            {withdrawResult.explorerTxUrl && (
+              <a
+                href={withdrawResult.explorerTxUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="ml-2 inline-flex items-center gap-0.5 font-mono text-[12px] text-accent underline-offset-2 hover:underline"
+              >
+                <span>{isKo ? '트랜잭션 보기' : 'View tx'}</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Personal Browser Wallet Inspector */}
       <section
         aria-labelledby="web3-wallet-connector"
         data-testid="web3-wallet-bar"
@@ -520,12 +860,12 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 id="web3-wallet-connector" className="text-[15px] font-semibold text-ink">
-              {isKo ? '내 Web3 지갑 온체인 연결 · 잔액 조회' : 'Connect Web3 Wallet & Live On-Chain Balance'}
+              {isKo ? '내 Web3 지갑 잔액 조회 (MetaMask 등)' : 'Personal Web3 Wallet Balance'}
             </h2>
             <p className="mt-0.5 text-[13px] text-muted">
               {isKo
-                ? 'MetaMask 등 본인 지갑을 연결하면 선택한 체인의 실제 USDC·가스 잔액을 조회하고 볼트에 온체인 입금할 수 있습니다.'
-                : 'Connect MetaMask or any browser wallet to inspect live USDC & gas balances and deposit on-chain.'}
+                ? '입금 전에 내 브라우저 지갑의 각 체인별 USDC·가스 잔액을 바로 확인합니다.'
+                : 'Inspect your personal browser wallet USDC and gas balance across chains before depositing.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -549,7 +889,7 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                 data-testid="connect-web3-wallet"
                 disabled={web3Loading}
                 onClick={() => void handleConnectWeb3(selectedChain)}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-ink px-4 text-[13.5px] font-medium text-card hover:opacity-90 disabled:opacity-50"
+                className={actionClass}
               >
                 {web3Loading && <Loader2 size={14} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />}
                 <span>{isKo ? '브라우저 지갑 연결' : 'Connect browser wallet'}</span>
@@ -575,7 +915,7 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                     : 'border-line bg-soft/45 text-muted hover:text-ink'
                 }`}
               >
-                {net.name} ({net.usdcAddress ? 'USDC' : net.nativeSymbol})
+                {net.shortName} ({net.usdcAddress ? 'USDC' : net.nativeSymbol})
               </button>
             );
           })}
@@ -639,9 +979,22 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
       {activeTab === 'vault' && (
         <section aria-labelledby="connected-wallets" className="min-w-0 overflow-hidden rounded-[14px] border border-line bg-card">
           <header className="border-b border-line px-4 py-3.5">
-            <h2 id="connected-wallets" className="text-[16px] font-semibold">{t.wallets.vaultTitle}</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="connected-wallets" className="text-[16px] font-semibold">
+                {sandbox
+                  ? isKo ? '체험용 테스트 한도 풀 (샌드박스)' : 'Sandbox Policy Pools (Wallet-Free Testing)'
+                  : t.wallets.vaultTitle}
+              </h2>
+              {sandbox && (
+                <StatusChip label={isKo ? '실제 온체인 잔액과 분리됨' : 'Separate from live USDC'} tone="neutral" />
+              )}
+            </div>
             <p className="mt-1 text-[13.5px] leading-relaxed text-ink-2">
-              {t.wallets.vaultSubtitle}
+              {sandbox
+                ? isKo
+                  ? '지갑 없이 패스 한도·가격 급등 차단 시뮬레이션을 시험할 때 사용하는 가상 한도 풀입니다. 실제 온체인 USDC 잔액은 위 "실제 온체인 Mapae 볼트"에서 별도로 관리됩니다.'
+                  : 'Virtual limit pools for wallet-free guardrail testing. Real on-chain USDC is tracked strictly in the Live On-Chain Mapae Vault above.'
+                : t.wallets.vaultSubtitle}
             </p>
           </header>
           <div className={`hidden gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid ${vaultColumns}`}>
@@ -685,8 +1038,8 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                     {sandbox && (
                       <div className="tnum mt-0.5 text-[11.5px] text-muted">
                         {isKo
-                          ? `온체인 검증 ${formatUsd(wallet.verifiedOnchainDepositUsd ?? 0)} · 테스트 한도 ${formatUsd(Math.max(0, wallet.balanceUsd - (wallet.verifiedOnchainDepositUsd ?? 0)))}`
-                          : `Verified on-chain ${formatUsd(wallet.verifiedOnchainDepositUsd ?? 0)} · Test credit ${formatUsd(Math.max(0, wallet.balanceUsd - (wallet.verifiedOnchainDepositUsd ?? 0)))}`}
+                          ? `실제 온체인 ${formatUsd(wallet.verifiedOnchainDepositUsd ?? 0)} · 샌드박스 한도 ${formatUsd(Math.max(0, wallet.balanceUsd - (wallet.verifiedOnchainDepositUsd ?? 0)))}`
+                          : `Live on-chain ${formatUsd(wallet.verifiedOnchainDepositUsd ?? 0)} · Test credit ${formatUsd(Math.max(0, wallet.balanceUsd - (wallet.verifiedOnchainDepositUsd ?? 0)))}`}
                       </div>
                     )}
                   </div>
@@ -696,7 +1049,7 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
                         <button
                           type="button"
                           aria-haspopup="dialog"
-                          onClick={() => setDepositWalletId(wallet.id)}
+                          onClick={() => setDepositConfig({ walletId: wallet.id })}
                           disabled={busy}
                           className={actionClass}
                         >
@@ -721,16 +1074,20 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
           </ul>
         </section>
       )}
-      {selectedWallet && (
+      {selectedWallet && depositConfig && (
         <DepositVaultDialog
           wallet={selectedWallet}
+          vaultReceiver={displayVaultAddress}
+          initialMode={depositConfig.initialMode}
+          initialChainId={depositConfig.initialChainId}
           ownerWalletAddress={snapshot.ownerWalletAddress}
           connectedWallet={connectedWallet}
           onchainInfo={onchainInfo}
           onConnectWeb3={handleConnectWeb3}
+          onRefreshLiveBalances={refreshLiveBalances}
           mutate={mutate}
           busy={busy}
-          close={() => setDepositWalletId(null)}
+          close={() => setDepositConfig(null)}
         />
       )}
     </div>

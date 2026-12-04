@@ -25,7 +25,7 @@ export const ko: LocaleDict = {
     dateRange: '조회 기간',
   },
   guide: {
-    button: '가이드 · 아키텍처',
+    button: '가이드 / 아키텍처',
     mobileButton: '가이드',
     title: 'Mapae 가이드',
     dismissForever: '다시 보지 않기',

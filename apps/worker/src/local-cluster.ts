@@ -13,6 +13,8 @@ import {
   SANDBOX_FALLBACK_KEY,
   type DepositTxVerifier,
   type IssueTxVerifier,
+  type LiveHspAdapterFactory,
+  type OnchainBalanceReader,
   type WorkspaceRuntime,
 } from './index.js';
 
@@ -27,6 +29,10 @@ export interface LocalClusterOptions {
   issueTxVerifier?: IssueTxVerifier;
   /** Owner USDC deposit-tx verifier. Defaults to an offline stub returning unverified (tests never hit a real RPC). */
   depositTxVerifier?: DepositTxVerifier;
+  /** Live RPC vault balance reader (defaults to offline zero balances in tests). */
+  onchainBalanceReader?: OnchainBalanceReader;
+  /** Live HSP adapter factory (injectable for deterministic on-chain pay / withdrawal tests). */
+  liveHspFactory?: LiveHspAdapterFactory;
 }
 
 export interface LocalMapaeCluster {
@@ -54,6 +60,8 @@ export function createLocalMapaeCluster(options?: LocalClusterOptions): LocalMap
     issueTxVerifier: options?.issueTxVerifier ?? (async () => false),
     depositTxVerifier:
       options?.depositTxVerifier ?? (async () => ({ verified: false, amountUsd: 0, amountMicros: '0', from: '' })),
+    onchainBalanceReader: options?.onchainBalanceReader ?? (async () => []),
+    liveHspFactory: options?.liveHspFactory,
   };
 
   const getOrCreate = (workspaceId: string, bootstrapOwnerSecret?: string): WorkspaceRuntime => {

@@ -137,8 +137,36 @@ h3 {
   font-feature-settings: "tnum" 1, "zero" 1;
 }
 
+/* Smooth physical modal & backdrop entrance across all centered native dialogs (side drawers keep their own translate-x slide) */
+dialog[open]:not(.fixed) {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+dialog[open]::backdrop {
+  opacity: 1;
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  dialog[open]:not(.fixed) {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  dialog[open],
+  dialog[open]::backdrop {
+    transition: none;
   }
 }

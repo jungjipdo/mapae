@@ -182,6 +182,10 @@ export interface PaymentReceipt {
   eip712Digest?: string;
   /** Real on-chain settlement tx hash (LIVE only). NEVER populated with simulated values. */
   settlementTxHash?: string;
+  /** On-chain settlement chainId (e.g. 11155111 Sepolia, 84532 Base Sepolia, 133 HSK Testnet, 421614 Arbitrum Sepolia) */
+  settlementChainId?: number;
+  /** HSP Gateway order flow_id for live on-chain settlements */
+  hspFlowId?: string;
   /** Real HSK anchor tx hash (LIVE only). NEVER populated with simulated values. */
   hskAnchorTxHash?: string;
   /** true only when the settlement was actually anchored on-chain */

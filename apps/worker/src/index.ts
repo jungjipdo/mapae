@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
-import { decodeEventLog, encodePacked, keccak256, parseAbiItem, type Hex } from 'viem';
+import { decodeEventLog, encodePacked, keccak256, parseAbiItem, type Address, type Hex } from 'viem';
 import {
   CHAINS,
   KRW_PER_USDC,
@@ -37,6 +37,7 @@ import {
   type MapaeEngineState,
 } from './engine.js';
 import { handleGatewayRequest } from './gateway.js';
+import { DirectEip3009RelayerAdapter } from './direct-eip3009.js';
 import { HspAdapter } from './hsp-adapter.js';
 import {
   INTERNAL_BOOTSTRAP_OWNER_HEADER,
@@ -86,6 +87,7 @@ import {
   createEmptyWorkspaceStoreState,
   createSeededEngineAndWorkspace,
   WorkspaceStore,
+  type LiveOnchainChainBalance,
   type WorkspaceOnchainInfo,
   type WorkspaceStoreState,
 } from './workspace-store.js';
@@ -99,6 +101,8 @@ export interface WorkerEnv {
   HSP_SIGNER_PRIVATE_KEY?: string;
   /** Optional dedicated root secret for disposable pass derivation (falls back to a keccak of the signer key) */
   MAPAE_PASS_VAULT_SECRET?: string;
+  /** Optional gasless EIP-3009 direct relayer key (sponsors testnet gas when Cloudflare egress hits HSP QA 403 WAF) */
+  MAPAE_RELAYER_PRIVATE_KEY?: string;
   MAPAE_REGISTRY_ADDRESS?: string;
   MAPAE_MIRROR_ADDRESS?: string;
   ENABLE_TEST_PRICE_MUTATION?: string;
@@ -271,6 +275,8 @@ export interface DepositTxVerificationInput {
   chainId: number;
   txHash: string;
   expectedSender?: string | null;
+  /** Per-workspace vault receiver address (defaults to chain fallback receiver in legacy unit tests) */
+  expectedReceiver?: string | null;
 }
 
 export interface DepositTxVerificationResult {
@@ -280,24 +286,155 @@ export interface DepositTxVerificationResult {
   from: string;
 }
 
-/** Verifies an owner-submitted ERC-20 USDC deposit transfer tx on Sepolia / Base Sepolia. Must never throw. */
+/** Verifies an owner-submitted ERC-20 USDC deposit transfer tx on supported EIP-3009 testnets. Must never throw. */
 export type DepositTxVerifier = (args: DepositTxVerificationInput) => Promise<DepositTxVerificationResult>;
+
+export type OnchainBalanceReader = (vaultAddress: string) => Promise<LiveOnchainChainBalance[]>;
+
+export type LiveHspAdapterFactory = (args: { chainId: number; signerPrivateKey: Hex }) => HspAdapter;
 
 export const ERC20_TRANSFER_EVENT = parseAbiItem(
   'event Transfer(address indexed from, address indexed to, uint256 value)',
 );
 
-export const DEPOSIT_CHAIN_CONFIG: Record<number, { rpcUrl: string; usdcAddress: string; vaultReceiver: string }> = {
+export interface OnchainUsdcChainConfig {
+  chainId: number;
+  name: string;
+  shortName: string;
+  hspNetwork: string;
+  rpcUrl: string;
+  fallbackRpcUrl?: string;
+  explorerUrl: string;
+  usdcAddress: string;
+  /** Legacy fallback receiver kept for backwards-compatible unit tests */
+  vaultReceiver: string;
+  minOrderUsd: number;
+}
+
+export const DEPOSIT_CHAIN_CONFIG: Record<number, OnchainUsdcChainConfig> = {
   11155111: {
+    chainId: 11155111,
+    name: 'Ethereum Sepolia',
+    shortName: 'Sepolia',
+    hspNetwork: 'sepolia',
     rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+    fallbackRpcUrl: 'https://11155111.rpc.thirdweb.com',
+    explorerUrl: 'https://sepolia.etherscan.io',
     usdcAddress: '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238',
     vaultReceiver: '0x5f2b9b6f3274396698cd533c20002158d9bb95e8',
+    minOrderUsd: 0.03,
   },
   84532: {
+    chainId: 84532,
+    name: 'Base Sepolia',
+    shortName: 'Base Sepolia',
+    hspNetwork: 'base-sepolia',
     rpcUrl: 'https://sepolia.base.org',
+    fallbackRpcUrl: 'https://84532.rpc.thirdweb.com',
+    explorerUrl: 'https://sepolia.basescan.org',
     usdcAddress: '0x036cbd53842c5426634e7929541ec2318f3dcf7e',
     vaultReceiver: '0x5f2b9b6f3274396698cd533c20002158d9bb95e8',
+    minOrderUsd: 0.03,
   },
+  133: {
+    chainId: 133,
+    name: 'HashKey Chain Testnet',
+    shortName: 'HSK Testnet',
+    hspNetwork: 'hashkey-testnet',
+    rpcUrl: CHAINS.hskTestnet.rpcUrl,
+    fallbackRpcUrl: 'https://133.rpc.thirdweb.com',
+    explorerUrl: CHAINS.hskTestnet.explorerUrl,
+    usdcAddress: '0x8fe3cb719ee4410e236cd6b72ab1fcdc06ef53c6',
+    vaultReceiver: '0x5f2b9b6f3274396698cd533c20002158d9bb95e8',
+    minOrderUsd: 0.03,
+  },
+  421614: {
+    chainId: 421614,
+    name: 'Arbitrum Sepolia',
+    shortName: 'Arb Sepolia',
+    hspNetwork: 'arbitrum-sepolia',
+    rpcUrl: 'https://sepolia-rollup.arbitrum.io/rpc',
+    fallbackRpcUrl: 'https://421614.rpc.thirdweb.com',
+    explorerUrl: 'https://sepolia.arbiscan.io',
+    usdcAddress: '0x75faf114eafb1bdbe2f0316df893fd58ce46aa4d',
+    vaultReceiver: '0x5f2b9b6f3274396698cd533c20002158d9bb95e8',
+    minOrderUsd: 0.03,
+  },
+};
+
+export const LIVE_EIP3009_CHAIN_ORDER = [11155111, 84532, 133, 421614] as const;
+
+/** Read real on-chain ERC-20 USDC balanceOf(vaultAddress) across a single chain via read-only eth_call (with RPC fallback). */
+export async function readSingleChainUsdcBalance(
+  chainId: number,
+  vaultAddress: string,
+): Promise<LiveOnchainChainBalance | null> {
+  const cfg = DEPOSIT_CHAIN_CONFIG[chainId];
+  if (!cfg) return null;
+  const padded = vaultAddress.replace(/^0x/i, '').toLowerCase().padStart(64, '0');
+  const data = `0x70a08231${padded}`;
+  const urls = cfg.fallbackRpcUrl ? [cfg.rpcUrl, cfg.fallbackRpcUrl] : [cfg.rpcUrl];
+
+  for (const rpcUrl of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_000);
+    try {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'eth_call',
+          params: [{ to: cfg.usdcAddress, data }, 'latest'],
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as { result?: string; error?: unknown };
+      if (json.error || typeof json.result !== 'string' || !json.result.startsWith('0x')) continue;
+      const raw = json.result.length > 2 ? BigInt(json.result) : 0n;
+      const balanceUsd = Number((Number(raw) / 1_000_000).toFixed(4));
+      return {
+        chainId: cfg.chainId,
+        name: cfg.name,
+        shortName: cfg.shortName,
+        hspNetwork: cfg.hspNetwork,
+        usdcAddress: cfg.usdcAddress,
+        explorerUrl: cfg.explorerUrl,
+        balanceMicros: raw.toString(),
+        balanceUsd,
+        gaslessEip3009: true,
+        minOrderUsd: cfg.minOrderUsd,
+        rpcOk: true,
+      };
+    } catch {
+      continue;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    chainId: cfg.chainId,
+    name: cfg.name,
+    shortName: cfg.shortName,
+    hspNetwork: cfg.hspNetwork,
+    usdcAddress: cfg.usdcAddress,
+    explorerUrl: cfg.explorerUrl,
+    balanceMicros: '0',
+    balanceUsd: 0,
+    gaslessEip3009: true,
+    minOrderUsd: cfg.minOrderUsd,
+    rpcOk: false,
+  };
+}
+
+export const readAllOnchainUsdcBalances: OnchainBalanceReader = async (vaultAddress) => {
+  const results = await Promise.all(
+    LIVE_EIP3009_CHAIN_ORDER.map((cid) => readSingleChainUsdcBalance(cid, vaultAddress)),
+  );
+  return results.filter((r): r is LiveOnchainChainBalance => r !== null);
 };
 
 /** Pure check of a fetched ERC-20 receipt against Circle USDC contract + Mapae vault receiver (exported for tests). */
@@ -309,6 +446,7 @@ export function receiptMatchesUsdcDeposit(
   const cfg = DEPOSIT_CHAIN_CONFIG[input.chainId];
   if (!cfg || !receipt || receipt.status !== '0x1') return fail;
   if (typeof receipt.to !== 'string' || receipt.to.toLowerCase() !== cfg.usdcAddress) return fail;
+  const expectedTo = (input.expectedReceiver ?? cfg.vaultReceiver).toLowerCase();
   for (const log of receipt.logs ?? []) {
     if (typeof log.address !== 'string' || log.address.toLowerCase() !== cfg.usdcAddress) continue;
     if (!Array.isArray(log.topics) || log.topics.length === 0) continue;
@@ -325,7 +463,7 @@ export function receiptMatchesUsdcDeposit(
     }
     if (decoded.eventName !== 'Transfer') continue;
     const { from, to, value } = decoded.args;
-    if (to.toLowerCase() !== cfg.vaultReceiver) continue;
+    if (to.toLowerCase() !== expectedTo) continue;
     if (input.expectedSender && from.toLowerCase() !== input.expectedSender.toLowerCase()) continue;
     if (value < 10_000n || value > 100_000_000_000_000n) continue; // $0.01 to $100M USDC (6 decimals)
     const amountUsd = Number((Number(value) / 1_000_000).toFixed(2));
@@ -344,25 +482,29 @@ export const verifyUsdcDepositTxViaRpc: DepositTxVerifier = async (input) => {
   const fail: DepositTxVerificationResult = { verified: false, amountUsd: 0, amountMicros: '0', from: '' };
   const cfg = DEPOSIT_CHAIN_CONFIG[input.chainId];
   if (!cfg) return fail;
+  // Also try fallbackRpcUrl when verifying on-chain USDC deposits on HSK Testnet / Sepolia
+  const rpcUrls = cfg.fallbackRpcUrl ? [cfg.rpcUrl, cfg.fallbackRpcUrl] : [cfg.rpcUrl];
   for (let attempt = 0; attempt < RECEIPT_POLL_ATTEMPTS; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, RECEIPT_POLL_SPACING_MS));
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4_000);
-    try {
-      const res = await fetch(cfg.rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [input.txHash] }),
-        signal: controller.signal,
-      });
-      if (!res.ok) return fail;
-      const json = (await res.json()) as { result?: { status?: string; to?: string | null; logs?: RpcLog[] } | null };
-      if (json.result === null || json.result === undefined) continue;
-      return receiptMatchesUsdcDeposit(json.result, input);
-    } catch {
-      return fail;
-    } finally {
-      clearTimeout(timer);
+    for (const rpcUrl of rpcUrls) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_000);
+      try {
+        const res = await fetch(rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [input.txHash] }),
+          signal: controller.signal,
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as { result?: { status?: string; to?: string | null; logs?: RpcLog[] } | null };
+        if (json.result === null || json.result === undefined) continue;
+        return receiptMatchesUsdcDeposit(json.result, input);
+      } catch {
+        continue;
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }
   return fail;
@@ -472,8 +614,18 @@ export interface CreateAppOptions {
   coordinator?: CoordinatorApi;
   /** Owner-submitted issue tx verifier (defaults to a read-only HSK RPC check). Injectable for tests. */
   issueTxVerifier?: IssueTxVerifier;
-  /** Owner-submitted ERC-20 USDC deposit tx verifier (defaults to Sepolia / Base Sepolia RPC check). Injectable for tests. */
+  /** Owner-submitted ERC-20 USDC deposit tx verifier (defaults to Sepolia / Base Sepolia / HSK Testnet / Arb Sepolia RPC check). Injectable for tests. */
   depositTxVerifier?: DepositTxVerifier;
+  /** Live RPC reader for per-workspace vault USDC balances across supported EIP-3009 chains. Injectable for tests. */
+  onchainBalanceReader?: OnchainBalanceReader;
+  /** Live HSP Gateway MCP URL used for real on-chain EIP-3009 settlements & gasless withdrawals */
+  hspMcpUrl?: string;
+  hspAppKey?: string;
+  hspAppSecret?: string;
+  /** Gas-sponsoring relayer key for direct on-chain EIP-3009 transferWithAuthorization fallback */
+  relayerPrivateKey?: Hex;
+  /** Factory for per-request LIVE HspAdapter (injectable for deterministic unit tests) */
+  liveHspFactory?: LiveHspAdapterFactory;
 }
 
 export function createAppWithEngine(
@@ -489,6 +641,22 @@ export function createAppWithEngine(
   const coordinator: CoordinatorApi = options?.coordinator ?? createMemoryCoordinator();
   const issueTxVerifier: IssueTxVerifier = options?.issueTxVerifier ?? verifyIssueTxViaRpc;
   const depositTxVerifier: DepositTxVerifier = options?.depositTxVerifier ?? verifyUsdcDepositTxViaRpc;
+  const onchainBalanceReader: OnchainBalanceReader = options?.onchainBalanceReader ?? readAllOnchainUsdcBalances;
+  const liveHspMcpUrl = options?.hspMcpUrl ?? 'https://mcp-qa.hashkeymerchant.com/';
+  const relayerPrivateKey = options?.relayerPrivateKey;
+  const liveHspFactory: LiveHspAdapterFactory =
+    options?.liveHspFactory ??
+    (({ chainId, signerPrivateKey }) =>
+      new HspAdapter({
+        mode: 'LIVE',
+        mcpUrl: liveHspMcpUrl,
+        appKey: options?.hspAppKey,
+        appSecret: options?.hspAppSecret,
+        signerPrivateKey,
+        chainId,
+        maxQueryPolls: 8,
+        queryPollIntervalMs: 1800,
+      }));
   const chain = network === 'mainnet' ? CHAINS.hskMainnet : CHAINS.hskTestnet;
   const onchain: WorkspaceOnchainInfo = {
     network,
@@ -976,6 +1144,363 @@ export function createAppWithEngine(
     });
   });
 
+  // Real LIVE On-Chain Gasless EIP-3009 Settlement from this workspace's isolated Vault EOA via HashKey HSP Gateway
+  app.post('/api/v1/mapae/:id/onchain-pay', async (c) => {
+    const id = c.req.param('id');
+    const ownerSession = c.req.header('X-Mapae-Owner-Session');
+    engine.verifyOwnerSession(ownerSession);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      merchantId?: unknown;
+      sku?: unknown;
+      chainId?: unknown;
+    };
+    const merchantId = String(body.merchantId ?? 'reviewpulse');
+    const sku = body.sku !== undefined ? String(body.sku) : undefined;
+    const chainId = Number(body.chainId ?? 11155111);
+    const chainCfg = DEPOSIT_CHAIN_CONFIG[chainId];
+    if (!Number.isSafeInteger(chainId) || !chainCfg) {
+      return c.json({ error: 'UNSUPPORTED_ONCHAIN_CHAIN' }, 400);
+    }
+
+    const mandate = engine.snapshot().mapaes[id];
+    if (!mandate || mandate.status !== 'active' || !mandate.proxyToken) {
+      return c.json({ error: 'MANDATE_NOT_ACTIVE' }, 400);
+    }
+    const merchant = Object.prototype.hasOwnProperty.call(DEMO_MERCHANTS, merchantId)
+      ? DEMO_MERCHANTS[merchantId]
+      : undefined;
+    if (!merchant) {
+      return c.json({ error: 'UNKNOWN_MERCHANT' }, 400);
+    }
+    const item = sku ? merchant.items.find((i) => i.sku === sku) : merchant.items[0];
+    if (!item) {
+      return c.json({ error: 'UNKNOWN_SKU' }, 400);
+    }
+
+    // Enforce merchant allowlist & category scope BEFORE hitting live RPC or HSP Gateway
+    const merchantErr = store.checkAllowedMerchant(id, merchant.name);
+    if (merchantErr) {
+      return c.json({ error: 'MERCHANT_NOT_IN_SCOPE', detail: merchantErr }, 403);
+    }
+    if (!mandate.allowedCategories.includes(merchant.category)) {
+      return c.json({ error: 'CATEGORY_NOT_IN_SCOPE', category: merchant.category }, 403);
+    }
+
+    // Surge test SKU: check drift guard before dispatching live funds on-chain
+    if (item.liveSurgeAmountKrw && item.liveSurgeAmountKrw > item.amountKrw) {
+      const surgeDriftBps = Math.round(((item.liveSurgeAmountKrw - item.amountKrw) / item.amountKrw) * 10_000);
+      if (surgeDriftBps > mandate.driftThresholdBps) {
+        const quote = await engine.createQuote({ merchantId, sku: item.sku });
+        await coordinator.indexQuote({ workspaceId, quote });
+        const receipt = await engine.payWithProxyToken({
+          orderId: quote.orderId,
+          proxyToken: mandate.proxyToken,
+          skipWalletPoolHook: true,
+        });
+        return c.json({
+          ok: false,
+          heldForDrift: true,
+          chainId,
+          quote,
+          receipt,
+          workspace: buildWorkspace(c.req.url),
+        });
+      }
+    }
+
+    // Normalize micro-SKU USD amount cleanly to 2 decimals (min $0.03 verified on HSP QA)
+    const quotedUsdRaw = Number(krwToUsdcMicros(item.amountKrw)) / 1_000_000;
+    const orderUsdCents = Math.max(3, Math.round(quotedUsdRaw * 100));
+    const orderUsd = orderUsdCents / 100;
+    const orderUsdStr = orderUsd.toFixed(2);
+    const orderMicros = BigInt(orderUsdCents) * 10_000n;
+    const relayerBufferMicros = orderMicros / 100n + 1_000n; // ~1% + $0.001 relayer fee headroom
+
+    // Verify real on-chain USDC balance on the workspace's isolated Vault address BEFORE calling HSP
+    const vaultAddress = engine.getWorkspaceVaultAddress(workspaceId);
+    const balancesBefore = await onchainBalanceReader(vaultAddress);
+    store.syncLiveOnchainBalances(balancesBefore);
+    const chainBal = balancesBefore.find((b) => b.chainId === chainId);
+    if (!chainBal || !chainBal.rpcOk) {
+      return c.json(
+        { error: 'ONCHAIN_RPC_UNAVAILABLE', chainId, workspaceVaultAddress: vaultAddress },
+        502,
+      );
+    }
+    const availableMicros = BigInt(chainBal.balanceMicros);
+    if (availableMicros < orderMicros + relayerBufferMicros) {
+      return c.json(
+        {
+          error: 'INSUFFICIENT_ONCHAIN_USDC',
+          chainId,
+          chainName: chainCfg.name,
+          requiredUsd: Number(((Number(orderMicros + relayerBufferMicros)) / 1_000_000).toFixed(4)),
+          availableUsd: chainBal.balanceUsd,
+          workspaceVaultAddress: vaultAddress,
+          workspace: buildWorkspace(c.req.url),
+        },
+        402,
+      );
+    }
+
+    // Execute LIVE EIP-3009 settlement signed inside DO by this workspace's isolated Vault key.
+    // Tries Official HSP QA MCP Gateway first; if Cloudflare egress hits 403 WAF and MAPAE_RELAYER_PRIVATE_KEY is configured,
+    // seamlessly settles via Mapae Direct On-Chain EIP-3009 Relayer (exact same TransferWithAuthorization, 0 ETH gas on vault, 0% fee!).
+    const vaultKey = engine.getWorkspaceVaultPrivateKey(workspaceId);
+    let activeAdapter: HspAdapter = liveHspFactory({
+      chainId,
+      signerPrivateKey: vaultKey,
+    });
+    let liveQuote;
+    let settlementChannel: 'hsp_gateway' | 'direct_eip3009' = 'hsp_gateway';
+    try {
+      liveQuote = await activeAdapter.createOrder({
+        merchantId: merchant.id,
+        merchantName: merchant.name,
+        category: merchant.category,
+        itemSummary: item.title,
+        amountKrw: item.amountKrw,
+        payTo: merchant.payTo,
+        amountUsd: orderUsdStr,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'HSP_LIVE_ORDER_FAILED';
+      const isHspWaf403 = msg.includes('(403)') || msg.includes('403') || msg.includes('allowlist');
+      if (isHspWaf403 && relayerPrivateKey && !options?.liveHspFactory) {
+        const directAdapter = new DirectEip3009RelayerAdapter({
+          chainId,
+          payerPrivateKey: vaultKey,
+          relayerPrivateKey,
+        });
+        activeAdapter = directAdapter as unknown as HspAdapter;
+        settlementChannel = 'direct_eip3009';
+        liveQuote = await directAdapter.createOrder({
+          merchantId: merchant.id,
+          merchantName: merchant.name,
+          category: merchant.category,
+          itemSummary: item.title,
+          amountKrw: item.amountKrw,
+          payTo: merchant.payTo,
+          amountUsd: orderUsdStr,
+        });
+      } else {
+        return c.json({ error: msg, chainId, workspaceVaultAddress: vaultAddress }, 502);
+      }
+    }
+    engine.importQuote(liveQuote);
+    await coordinator.indexQuote({ workspaceId, quote: liveQuote });
+
+    const receipt = await engine.payWithProxyToken({
+      orderId: liveQuote.orderId,
+      proxyToken: mandate.proxyToken,
+      hspOverride: activeAdapter,
+      skipWalletPoolHook: true,
+    });
+
+    const settled = receipt.decision === 'settled' || receipt.decision === 'auto_settled';
+    if (settled) {
+      store.recordConnectionCall(mandate.assistantName);
+    }
+
+    // Re-read real on-chain balance right after settlement so UI reflects actual on-chain deduction
+    const balancesAfter = await onchainBalanceReader(vaultAddress);
+    store.syncLiveOnchainBalances(balancesAfter);
+    const afterChain = balancesAfter.find((b) => b.chainId === chainId);
+
+    const txHash = receipt.settlementTxHash ?? null;
+    const explorerTxUrl = txHash ? `${chainCfg.explorerUrl}/tx/${txHash}` : null;
+
+    return c.json(
+      {
+        ok: settled,
+        chainId,
+        chainName: chainCfg.name,
+        settlementChannel,
+        workspaceVaultAddress: vaultAddress,
+        quote: liveQuote,
+        receipt,
+        settlementTxHash: txHash,
+        explorerTxUrl,
+        hspFlowId: liveQuote.hspFlowId ?? liveQuote.orderId,
+        remainingChainUsdcUsd: afterChain?.balanceUsd ?? chainBal.balanceUsd,
+        workspace: buildWorkspace(c.req.url),
+      },
+      settled ? 200 : 402,
+    );
+  });
+
+  // Live RPC balance read for this workspace's isolated on-chain Mapae Vault across all 4 EIP-3009 USDC chains
+  app.get('/api/v1/vault/onchain-balances', async (c) => {
+    requireOwnerCredential(c);
+    const workspaceVaultAddress = engine.getWorkspaceVaultAddress(workspaceId);
+    const chains = await onchainBalanceReader(workspaceVaultAddress);
+    const checkedAt = new Date().toISOString();
+    store.syncLiveOnchainBalances(chains, checkedAt);
+    const totalUsdcUsd = Number(
+      chains.reduce((sum, ch) => sum + (ch.rpcOk ? ch.balanceUsd : 0), 0).toFixed(4),
+    );
+    let hspGatewayProbe: { reachable: boolean; status: number; detail?: string } | undefined;
+    if (c.req.query('probeHsp') === '1') {
+      try {
+        const probeRes = await fetch(liveHspMcpUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'mapae-health-probe', version: '0.2.0' },
+            },
+          }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        hspGatewayProbe = {
+          reachable: probeRes.ok,
+          status: probeRes.status,
+          ...(probeRes.ok ? {} : { detail: (await probeRes.text().catch(() => '')).slice(0, 140) }),
+        };
+      } catch (err) {
+        hspGatewayProbe = {
+          reachable: false,
+          status: 0,
+          detail: err instanceof Error ? err.message : 'PROBE_ERROR',
+        };
+      }
+    }
+    return c.json({
+      workspaceVaultAddress,
+      totalUsdcUsd,
+      chains,
+      checkedAt,
+      hspGatewayUrl: liveHspMcpUrl,
+      ...(hspGatewayProbe ? { hspGatewayProbe } : {}),
+      workspace: buildWorkspace(c.req.url),
+    });
+  });
+
+  // Gasless 1-click EIP-3009 withdrawal from this workspace's isolated Vault back to owner's SIWE-bound wallet (0 ETH gas needed on vault!)
+  app.post('/api/v1/vault/withdraw', async (c) => {
+    const ownerSession = c.req.header('X-Mapae-Owner-Session');
+    engine.verifyOwnerSession(ownerSession);
+    const boundOwnerWallet = store.getOwnerWalletAddress();
+    if (!boundOwnerWallet || !store.isWalletSiweBound()) {
+      return c.json({ error: 'SIWE_REQUIRED_FOR_WITHDRAWAL' }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { chainId?: unknown; amountUsd?: unknown };
+    const chainId = Number(body.chainId ?? 11155111);
+    const chainCfg = DEPOSIT_CHAIN_CONFIG[chainId];
+    if (!Number.isSafeInteger(chainId) || !chainCfg) {
+      return c.json({ error: 'UNSUPPORTED_WITHDRAW_CHAIN' }, 400);
+    }
+    const vaultAddress = engine.getWorkspaceVaultAddress(workspaceId);
+    const balancesBefore = await onchainBalanceReader(vaultAddress);
+    store.syncLiveOnchainBalances(balancesBefore);
+    const chainBal = balancesBefore.find((b) => b.chainId === chainId);
+    if (!chainBal || !chainBal.rpcOk) {
+      return c.json({ error: 'ONCHAIN_RPC_UNAVAILABLE', chainId }, 502);
+    }
+    const availableMicros = BigInt(chainBal.balanceMicros);
+    // Leave ~0.8% + $0.0015 headroom for HSP EIP-3009 gasless relayer fee
+    const maxWithdrawableMicros = availableMicros > 1_500n ? ((availableMicros - 1_500n) * 992n) / 1000n : 0n;
+    const requestedUsd = body.amountUsd !== undefined ? Number(body.amountUsd) : Number(maxWithdrawableMicros) / 1_000_000;
+    if (!Number.isFinite(requestedUsd) || requestedUsd < 0.03) {
+      return c.json(
+        {
+          error: 'WITHDRAW_AMOUNT_TOO_SMALL',
+          minUsd: 0.03,
+          maxWithdrawableUsd: Number((Number(maxWithdrawableMicros) / 1_000_000).toFixed(2)),
+        },
+        400,
+      );
+    }
+    const withdrawCents = Math.floor(requestedUsd * 100);
+    const withdrawMicros = BigInt(withdrawCents) * 10_000n;
+    if (withdrawMicros > maxWithdrawableMicros) {
+      return c.json(
+        {
+          error: 'INSUFFICIENT_WITHDRAWABLE_USDC',
+          availableUsd: chainBal.balanceUsd,
+          maxWithdrawableUsd: Number((Number(maxWithdrawableMicros) / 1_000_000).toFixed(2)),
+        },
+        402,
+      );
+    }
+    const withdrawUsd = withdrawCents / 100;
+    const vaultKey = engine.getWorkspaceVaultPrivateKey(workspaceId);
+    let activeWithdrawAdapter: HspAdapter = liveHspFactory({
+      chainId,
+      signerPrivateKey: vaultKey,
+    });
+    let quote;
+    try {
+      quote = await activeWithdrawAdapter.createOrder({
+        merchantId: 'vault_withdraw',
+        merchantName: 'Mapae Vault Withdrawal',
+        category: 'cloud',
+        itemSummary: `Withdraw ${withdrawUsd.toFixed(2)} USDC to owner wallet`,
+        amountKrw: Math.max(1, Math.round(withdrawUsd * KRW_PER_USDC)),
+        payTo: boundOwnerWallet as Address,
+        amountUsd: withdrawUsd.toFixed(2),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'HSP_WITHDRAW_ORDER_FAILED';
+      const isHspWaf403 = msg.includes('(403)') || msg.includes('403') || msg.includes('allowlist');
+      if (isHspWaf403 && relayerPrivateKey && !options?.liveHspFactory) {
+        const directAdapter = new DirectEip3009RelayerAdapter({
+          chainId,
+          payerPrivateKey: vaultKey,
+          relayerPrivateKey,
+        });
+        activeWithdrawAdapter = directAdapter as unknown as HspAdapter;
+        quote = await directAdapter.createOrder({
+          merchantId: 'vault_withdraw',
+          merchantName: 'Mapae Vault Withdrawal',
+          category: 'cloud',
+          itemSummary: `Withdraw ${withdrawUsd.toFixed(2)} USDC to owner wallet`,
+          amountKrw: Math.max(1, Math.round(withdrawUsd * KRW_PER_USDC)),
+          payTo: boundOwnerWallet as Address,
+          amountUsd: withdrawUsd.toFixed(2),
+        });
+      } else {
+        return c.json({ error: msg }, 502);
+      }
+    }
+    const exec = await activeWithdrawAdapter.executeSettlement({
+      mandateId: deterministicBytes32(`vault-withdraw:${workspaceId}:${quote.orderId}`),
+      quote,
+      driftThresholdBps: 500,
+      ownerDriftApproved: false,
+    });
+    const balancesAfter = await onchainBalanceReader(vaultAddress);
+    store.syncLiveOnchainBalances(balancesAfter);
+    if (!exec.ok) {
+      return c.json(
+        {
+          ok: false,
+          error: exec.error ?? 'WITHDRAW_SETTLEMENT_FAILED',
+          steps: exec.steps,
+          workspace: buildWorkspace(c.req.url),
+        },
+        502,
+      );
+    }
+    const txHash = exec.settlementTxHash ?? null;
+    return c.json({
+      ok: true,
+      chainId,
+      chainName: chainCfg.name,
+      withdrawnUsd: withdrawUsd,
+      toAddress: boundOwnerWallet,
+      txHash,
+      explorerTxUrl: txHash ? `${chainCfg.explorerUrl}/tx/${txHash}` : null,
+      hspFlowId: quote.hspFlowId ?? quote.orderId,
+      workspace: buildWorkspace(c.req.url),
+    });
+  });
+
   app.post('/api/v1/mapae/:id/approve-drift', async (c) => {
     const id = c.req.param('id');
     const ownerSession = c.req.header('X-Mapae-Owner-Session');
@@ -1086,6 +1611,7 @@ export function createAppWithEngine(
         chainId,
         txHash,
         expectedSender: boundOwnerWallet,
+        expectedReceiver: engine.getWorkspaceVaultAddress(workspaceId),
       });
       if (!verified.verified) {
         return c.json({ error: 'ONCHAIN_DEPOSIT_UNVERIFIED' }, 400);
@@ -1100,6 +1626,10 @@ export function createAppWithEngine(
           chainId,
           sender: verified.from,
         });
+        const refreshedBalances = await onchainBalanceReader(engine.getWorkspaceVaultAddress(workspaceId)).catch(
+          () => null,
+        );
+        if (refreshedBalances) store.syncLiveOnchainBalances(refreshedBalances);
         return c.json({
           wallet,
           txHash,
@@ -1107,6 +1637,7 @@ export function createAppWithEngine(
           verifiedOnchain: true,
           creditedAmountUsd: verified.amountUsd,
           sender: verified.from,
+          workspaceVaultAddress: engine.getWorkspaceVaultAddress(workspaceId),
           workspace: buildWorkspace(c.req.url),
         });
       } catch (err) {
@@ -1676,7 +2207,12 @@ export function createAppWithEngine(
     const origin = resolveOrigin(c.req.url);
     const pairing = await coordinator.createPairing({ workspaceId, ownerCookieSecret: ensureOwnerCookieSecret() });
     return c.json(
-      { code: pairing.code, pairUrl: `${origin}/pair/${pairing.code}`, expiresAt: pairing.expiresAt },
+      {
+        code: pairing.code,
+        shortCode: pairing.shortCode ?? null,
+        pairUrl: `${origin}/pair/${pairing.code}`,
+        expiresAt: pairing.expiresAt,
+      },
       201,
     );
   });
@@ -2100,6 +2636,7 @@ export interface WorkspaceRuntimeConfig {
   hspAppSecret?: string;
   signerPrivateKey: Hex;
   passVaultSecret: string;
+  relayerPrivateKey?: Hex;
   registryAddress: string | null;
   mirrorAddress: string | null;
   enforceOwnerCookie: boolean;
@@ -2107,6 +2644,8 @@ export interface WorkspaceRuntimeConfig {
   coordinator: CoordinatorApi;
   issueTxVerifier?: IssueTxVerifier;
   depositTxVerifier?: DepositTxVerifier;
+  onchainBalanceReader?: OnchainBalanceReader;
+  liveHspFactory?: LiveHspAdapterFactory;
 }
 
 export interface WorkspaceRuntime {
@@ -2179,6 +2718,12 @@ export function createWorkspaceRuntime(
     coordinator: cfg.coordinator,
     issueTxVerifier: cfg.issueTxVerifier,
     depositTxVerifier: cfg.depositTxVerifier,
+    onchainBalanceReader: cfg.onchainBalanceReader,
+    liveHspFactory: cfg.liveHspFactory,
+    hspMcpUrl: cfg.hspMcpUrl,
+    hspAppKey: cfg.hspAppKey,
+    hspAppSecret: cfg.hspAppSecret,
+    relayerPrivateKey: cfg.relayerPrivateKey,
   });
   return { engine, workspaceStore: wsStore, app };
 }
@@ -2199,6 +2744,10 @@ function runtimeConfigFromEnv(env: WorkerEnv, coordinator: CoordinatorApi): Work
     hspAppSecret: env.HSP_APP_SECRET,
     signerPrivateKey: (env.HSP_SIGNER_PRIVATE_KEY as Hex | undefined) ?? SANDBOX_FALLBACK_KEY,
     passVaultSecret: derivePassVaultSecret(env),
+    relayerPrivateKey:
+      typeof env.MAPAE_RELAYER_PRIVATE_KEY === 'string' && /^0x[0-9a-fA-F]{64}$/.test(env.MAPAE_RELAYER_PRIVATE_KEY.trim())
+        ? (env.MAPAE_RELAYER_PRIVATE_KEY.trim() as Hex)
+        : undefined,
     registryAddress: env.MAPAE_REGISTRY_ADDRESS ?? null,
     mirrorAddress: env.MAPAE_MIRROR_ADDRESS ?? null,
     enforceOwnerCookie: true,

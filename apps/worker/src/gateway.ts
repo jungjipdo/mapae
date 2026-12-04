@@ -139,6 +139,23 @@ async function routeGatewayRequest(rawRequest: Request, deps: GatewayDeps, url: 
   if (rawRequest.method === 'POST' && RATE_LIMITED_POST_PATHS.has(path)) {
     const limited = await enforceRateLimit(rawRequest, deps);
     if (limited) return limited;
+    // Extra strict per-IP brute-force guard for 6-digit numeric pairing claims (max 20/min)
+    if (path === '/api/v1/pair/claim') {
+      const ip = clientIpFor(rawRequest);
+      if (ip) {
+        const verdict = await deps.coordinator.hitRateLimit({
+          bucket: `pair_claim:${ip}`,
+          limit: 20,
+          windowMs: RATE_LIMIT_WINDOW_MS,
+        });
+        if (!verdict.allowed) {
+          return Response.json(
+            { error: 'RATE_LIMITED', retryAfterSeconds: verdict.retryAfterS },
+            { status: 429, headers: { 'Retry-After': String(verdict.retryAfterS), 'Cache-Control': 'no-store' } },
+          );
+        }
+      }
+    }
   }
 
   if (rawRequest.method === 'POST' && path === '/api/v1/pair/claim') {

@@ -153,3 +153,16 @@ export function deriveDisposablePassAddress(vaultSecret: string, salt: string): 
 export function deriveDisposablePassPrivateKey(vaultSecret: string, salt: string): Hex {
   return keccak256(toHex(`mapae-disposable-pass:v1:${vaultSecret}:${salt}`));
 }
+
+/**
+ * Per-workspace isolated on-chain Vault EOA key (holds ONLY this workspace's deposited testnet USDC for live HSP EIP-3009 settlement & gasless withdrawal).
+ * SECURITY: derived transiently inside MapaeSignerDO from the server-held vault secret. NEVER log, persist, or return it.
+ */
+export function deriveWorkspaceVaultPrivateKey(vaultSecret: string, workspaceId: string): Hex {
+  return keccak256(toHex(`mapae-workspace-vault:v1:${vaultSecret}:${workspaceId}`));
+}
+
+/** Public EVM address of this workspace's isolated on-chain Mapae Vault (safe to display & receive USDC deposits). */
+export function deriveWorkspaceVaultAddress(vaultSecret: string, workspaceId: string): Address {
+  return privateKeyToAccount(deriveWorkspaceVaultPrivateKey(vaultSecret, workspaceId)).address;
+}

@@ -2,6 +2,7 @@ import type {
   ActivityRecord,
   ApprovalRequestSummary,
   DriftRequestSummary,
+  LiveOnchainChainBalance,
   MandateItem,
   PublicPassView,
   SiweNonceResponse,
@@ -81,8 +82,60 @@ export interface DriftDecisionResponse {
 
 export interface PairingCreateResponse {
   code: string;
+  shortCode?: string | null;
   pairUrl: string;
   expiresAt: string;
+}
+
+export interface LiveOnchainBalancesResponse {
+  workspaceVaultAddress: string;
+  totalUsdcUsd: number;
+  chains: LiveOnchainChainBalance[];
+  checkedAt: string;
+  hspGatewayUrl: string;
+  workspace?: WorkspaceSnapshot;
+}
+
+export interface OnchainPayResult {
+  ok: boolean;
+  heldForDrift?: boolean;
+  error?: string;
+  chainId: number;
+  chainName?: string;
+  requiredUsd?: number;
+  availableUsd?: number;
+  workspaceVaultAddress?: string;
+  settlementTxHash?: string | null;
+  explorerTxUrl?: string | null;
+  hspFlowId?: string | null;
+  remainingChainUsdcUsd?: number;
+  receipt?: {
+    receiptId: string;
+    decision: string;
+    reason: string;
+    merchantName: string;
+    itemSummary: string;
+    amountUsdcMicros: string;
+    orderId: string;
+    settlementTxHash?: string;
+    settlementChainId?: number;
+    hspFlowId?: string;
+  };
+  workspace?: WorkspaceSnapshot;
+}
+
+export interface VaultWithdrawResult {
+  ok: boolean;
+  error?: string;
+  chainId?: number;
+  chainName?: string;
+  withdrawnUsd?: number;
+  toAddress?: string;
+  txHash?: string | null;
+  explorerTxUrl?: string | null;
+  hspFlowId?: string | null;
+  maxWithdrawableUsd?: number;
+  workspace?: WorkspaceSnapshot;
 }
 
 export interface PairingClaimResponse {
@@ -861,6 +914,65 @@ export class MapaeClient {
     });
     if (res.ok) this.markLiveFromCookies();
     return res;
+  }
+
+  async fetchLiveOnchainBalances(): Promise<ApiResult<LiveOnchainBalancesResponse>> {
+    let res = await apiJson<LiveOnchainBalancesResponse>('/api/v1/vault/onchain-balances', undefined, 12_000);
+    if (!res.ok && res.status === 401) {
+      await this.probeWorker();
+      res = await apiJson<LiveOnchainBalancesResponse>('/api/v1/vault/onchain-balances', undefined, 12_000);
+    }
+    return res;
+  }
+
+  async runOnchainAssistantOrder(
+    snapshot: WorkspaceSnapshot,
+    mandateId: string,
+    merchantId: string,
+    sku: string,
+    chainId: number,
+  ): Promise<OnchainPayResult> {
+    if (!this.workerLive) await this.probeWorker();
+    if (!this.workerLive) {
+      throw new Error('Live Worker unavailable');
+    }
+    const res = await this.ownerFetch(`${API_BASE}/api/v1/mapae/${encodeURIComponent(mandateId)}/onchain-pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ merchantId, sku, chainId }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const data = (await res.json().catch(() => ({}))) as OnchainPayResult;
+    if (!res.ok && !data.receipt && !data.error) {
+      throw new Error(`On-chain payment failed (${res.status})`);
+    }
+    return {
+      ...data,
+      workspace: data.workspace ?? snapshot,
+    };
+  }
+
+  async withdrawVaultUsdc(
+    snapshot: WorkspaceSnapshot,
+    chainId: number,
+    amountUsd?: number,
+  ): Promise<VaultWithdrawResult> {
+    if (!this.workerLive) await this.probeWorker();
+    if (!this.workerLive) {
+      throw new Error('Live Worker unavailable');
+    }
+    const res = await this.ownerFetch(`${API_BASE}/api/v1/vault/withdraw`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chainId, ...(amountUsd !== undefined ? { amountUsd } : {}) }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const data = (await res.json().catch(() => ({}))) as VaultWithdrawResult;
+    return {
+      ...data,
+      ok: res.ok && data.ok === true,
+      workspace: data.workspace ?? snapshot,
+    };
   }
 
   async rotateOwnerCredentials(snapshot: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {

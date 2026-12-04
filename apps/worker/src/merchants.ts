@@ -36,6 +36,8 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
       { sku: 'hc-mist-400', title: 'HomeCraft Low-Noise Humidifier 4.2L', amountKrw: 139_000, microFoldable: false },
       { sku: 'hc-mist-400-surge', title: 'HomeCraft Low-Noise Humidifier 4.2L (Surge Demo)', amountKrw: 139_000, liveSurgeAmountKrw: 155_000, microFoldable: false },
       { sku: 'hc-filter-2p', title: 'Replacement Filter 2-Pack', amountKrw: 32_000, microFoldable: false },
+      { sku: 'hc-sensor-mini', title: 'HomeCraft Smart Humidity Sensor Mini', amountKrw: 139, microFoldable: false },
+      { sku: 'hc-sensor-surge', title: 'HomeCraft Smart Sensor Mini (Surge +20%)', amountKrw: 139, liveSurgeAmountKrw: 167, microFoldable: false },
     ],
   },
   drpc: {
@@ -46,6 +48,7 @@ export const DEMO_MERCHANTS: Record<string, DemoMerchant> = {
     items: [
       { sku: 'archive-pack', title: 'Mainnet Archive Compute Pack', amountKrw: 150_000, microFoldable: false },
       { sku: 'trace-burst', title: 'Dedicated Trace Add-on (Burst)', amountKrw: 77_778, microFoldable: false },
+      { sku: 'trace-micro', title: 'dRPC Micro Trace Query Pack', amountKrw: 111, microFoldable: true },
     ],
   },
   subgraph: {

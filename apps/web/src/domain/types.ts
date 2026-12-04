@@ -189,6 +189,20 @@ export interface SiweNonceResponse {
   messageTemplate: string;
 }
 
+export interface LiveOnchainChainBalance {
+  chainId: number;
+  name: string;
+  shortName: string;
+  hspNetwork: string;
+  usdcAddress: string;
+  explorerUrl: string;
+  balanceMicros: string;
+  balanceUsd: number;
+  gaslessEip3009: boolean;
+  minOrderUsd: number;
+  rpcOk: boolean;
+}
+
 export interface ActivityRecord {
   id: string;
   occurredAt: string;
@@ -208,6 +222,8 @@ export interface ActivityRecord {
   orderId: string;
   eip712Digest: string | null;
   settlementTx: string | null;
+  settlementChainId?: number | null;
+  hspFlowId?: string | null;
   hskAnchorTx: string | null;
   reason: string;
   hspSteps: HspStepTrace[];
@@ -259,6 +275,10 @@ export interface WorkspaceSnapshot {
   heldDriftCount?: number;
   ownerWalletAddress?: string | null;
   walletSiweBound?: boolean;
+  workspaceVaultAddress?: string;
+  liveOnchainBalances?: LiveOnchainChainBalance[];
+  liveOnchainTotalUsd?: number;
+  liveOnchainCheckedAt?: string | null;
   dailySpend: DailySpendPoint[];
   heatmapDays: Array<{ short: string; day: string; iso: string }>;
   heatmapRows: HeatmapRow[];

@@ -135,6 +135,8 @@ export interface WorkspaceActivity {
   orderId: string;
   eip712Digest: string | null;
   settlementTx: string | null;
+  settlementChainId?: number | null;
+  hspFlowId?: string | null;
   hskAnchorTx: string | null;
   reason: string;
   hspSteps: WorkspaceHspStep[];
@@ -155,6 +157,20 @@ export interface WorkspaceMandateMeta {
 /** Backfill for workspaces persisted before `createdAt` existed (keeps pre-existing owners valid). */
 export const LEGACY_WORKSPACE_CREATED_AT = '2020-01-01T00:00:00.000Z';
 
+export interface LiveOnchainChainBalance {
+  chainId: number;
+  name: string;
+  shortName: string;
+  hspNetwork: string;
+  usdcAddress: string;
+  explorerUrl: string;
+  balanceMicros: string;
+  balanceUsd: number;
+  gaslessEip3009: boolean;
+  minOrderUsd: number;
+  rpcOk: boolean;
+}
+
 export interface WorkspaceStoreState {
   seeded: boolean;
   workspaceRevision: number;
@@ -165,6 +181,9 @@ export interface WorkspaceStoreState {
   walletSiweBound?: boolean;
   /** Bound owner EOA address recorded from 1-time SIWE verification */
   ownerWalletAddress?: string;
+  /** Last RPC-verified real on-chain USDC balances held by this workspace's isolated Vault EOA */
+  liveOnchainBalances?: LiveOnchainChainBalance[];
+  liveOnchainCheckedAt?: string;
   wallets: WorkspaceWallet[];
   railStatuses: Record<string, 'Active' | 'Standby'>;
   mandateMeta: Record<string, WorkspaceMandateMeta>;
@@ -205,6 +224,12 @@ export interface WorkspaceSnapshotPayload {
   /** Bound owner EOA address when verified via 1-time SIWE sign-in */
   ownerWalletAddress?: string | null;
   walletSiweBound?: boolean;
+  /** Dedicated per-workspace on-chain Vault EVM address (holds real testnet USDC for live gasless EIP-3009 settlement) */
+  workspaceVaultAddress?: string;
+  /** Live RPC-verified real on-chain USDC balances across supported EIP-3009 chains */
+  liveOnchainBalances?: LiveOnchainChainBalance[];
+  liveOnchainTotalUsd?: number;
+  liveOnchainCheckedAt?: string | null;
   dailySpend: Array<{
     date: string;
     label: string;
@@ -1319,7 +1344,7 @@ function receiptToActivity(r: PaymentReceipt, engine: MapaeEngine, envTag: 'Live
   const assistantName = mapae?.assistantName ?? 'MCP Client';
   const amountUsd = microsToUsd(r.amountUsdcMicros);
   const quotedUsd = quote ? microsToUsd(quote.amountUsdcMicros) : amountUsd;
-  const asset: 'USDC' | 'USDT' = r.merchantId === 'drpc' ? 'USDT' : 'USDC';
+  const asset: 'USDC' | 'USDT' = r.mode === 'LIVE' ? 'USDC' : (r.merchantId === 'drpc' ? 'USDT' : 'USDC');
   const stepLatencies = [38, 34, 26, 17, 54, 108, 46];
   const hspSteps: WorkspaceHspStep[] = r.hspSteps.map((s, idx) => ({
     step: s.step,
@@ -1337,15 +1362,17 @@ function receiptToActivity(r: PaymentReceipt, engine: MapaeEngine, envTag: 'Live
     merchant: r.merchantName,
     category: mapCategoryLabel(r.category),
     item: r.itemSummary,
-    rail: mapRailForReceipt(r),
+    rail: r.mode === 'LIVE' ? 'EIP-3009 Gasless' : mapRailForReceipt(r),
     asset,
     amountUsd,
     quotedUsd,
     outcome: mapOutcomeForReceipt(r.decision),
-    env: envTag,
+    env: r.mode === 'LIVE' ? 'Live' : envTag,
     orderId: r.orderId,
     eip712Digest: r.eip712Digest ?? null,
     settlementTx: r.settlementTxHash ?? null,
+    settlementChainId: r.settlementChainId ?? quote?.hspChainId ?? null,
+    hspFlowId: r.hspFlowId ?? quote?.hspFlowId ?? null,
     hskAnchorTx: r.hskAnchorTxHash ?? null,
     reason: r.reason.replace(/\.$/, ''),
     hspSteps,
@@ -1445,13 +1472,43 @@ export class WorkspaceStore {
       ...next,
       wallets: mergedWallets,
       ownerCookieSecret: next.ownerCookieSecret ?? prevSecret,
-      // Workspace identity (age + wallet binding) survives a sandbox data reset
+      // Workspace identity (age + wallet binding + live on-chain cache) survives a sandbox data reset
       createdAt: prevCreatedAt ?? next.createdAt ?? LEGACY_WORKSPACE_CREATED_AT,
       walletSiweBound: prevSiwe || next.walletSiweBound === true,
       ownerWalletAddress: next.ownerWalletAddress ?? prevOwnerAddr,
+      liveOnchainBalances: this.state.liveOnchainBalances,
+      liveOnchainCheckedAt: this.state.liveOnchainCheckedAt,
       workspaceRevision: nextRev,
     };
     this.dirty = true;
+  }
+
+  /** Persist latest live RPC-verified USDC balances for this workspace's isolated Vault EOA. */
+  syncLiveOnchainBalances(chains: LiveOnchainChainBalance[], checkedAt = new Date().toISOString()): void {
+    this.state.liveOnchainBalances = chains;
+    this.state.liveOnchainCheckedAt = checkedAt;
+    const sepoliaBal = chains.find((c) => c.chainId === 11155111 && c.rpcOk)?.balanceUsd;
+    const baseBal = chains.find((c) => c.chainId === 84532 && c.rpcOk)?.balanceUsd;
+    const hskBal = chains.find((c) => c.chainId === 133 && c.rpcOk)?.balanceUsd;
+    const arbBal = chains.find((c) => c.chainId === 421614 && c.rpcOk)?.balanceUsd;
+    const primaryVerified = Number(((sepoliaBal ?? 0) + (hskBal ?? 0) + (arbBal ?? 0)).toFixed(2));
+    for (const w of this.state.wallets) {
+      if (w.id === 'w-safe-hsk' && (sepoliaBal !== undefined || hskBal !== undefined)) {
+        w.verifiedOnchainDepositUsd = primaryVerified;
+      } else if (w.id === 'w-base-reserve' && baseBal !== undefined) {
+        w.verifiedOnchainDepositUsd = Number(baseBal.toFixed(2));
+      }
+    }
+    this.markDirty();
+  }
+
+  /** Validate merchant allowlist for live on-chain payments (without reserving sandbox pool credit). */
+  checkAllowedMerchant(mandateId: string, merchantName: string): string | null {
+    const meta = this.state.mandateMeta[mandateId];
+    if (meta && meta.allowedMerchants.length > 0 && !meta.allowedMerchants.includes(merchantName)) {
+      return `MerchantNotInScope · ${merchantName} not in mandate allowlist`;
+    }
+    return null;
   }
 
   consumeDirtyFlag(): boolean {
@@ -2048,6 +2105,18 @@ export class WorkspaceStore {
       envTag === 'Sandbox' ? 'Sandbox' : 'Live'
     }`;
     const isSampleData = showSample;
+    const workspaceVaultAddress = engine.getWorkspaceVaultAddress(workspaceId);
+    const liveOnchainBalances = this.state.liveOnchainBalances ?? [];
+    const liveOnchainTotalUsd = Number(
+      liveOnchainBalances.reduce((sum, c) => sum + (c.rpcOk ? c.balanceUsd : 0), 0).toFixed(4),
+    );
+    const projectedWallets = showSample
+      ? this.state.wallets
+      : this.state.wallets.map((w) =>
+          w.id === 'w-safe-hsk' || w.id === 'w-base-reserve'
+            ? { ...w, address: workspaceVaultAddress }
+            : w,
+        );
 
     return {
       workspaceId,
@@ -2064,10 +2133,14 @@ export class WorkspaceStore {
       heldDriftCount,
       ownerWalletAddress: this.state.ownerWalletAddress ?? null,
       walletSiweBound: this.state.walletSiweBound === true,
+      workspaceVaultAddress,
+      liveOnchainBalances,
+      liveOnchainTotalUsd,
+      liveOnchainCheckedAt: this.state.liveOnchainCheckedAt ?? null,
       dailySpend,
       heatmapDays,
       heatmapRows,
-      wallets: this.state.wallets,
+      wallets: projectedWallets,
       rails,
       connections,
       mandates,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import type { AppView, WorkspaceSnapshot } from './domain/types';
 import { INITIAL_SNAPSHOT, mapaeClient } from './data/client';
 import { LandingPage } from './landing/LandingPage';
@@ -103,6 +104,7 @@ function viewToPath(surface: 'landing' | 'app', view: AppView): string {
 }
 
 export function App() {
+  const prefersReducedMotion = useReducedMotion();
   const [route, setRoute] = useState<Route>(parseRoute);
   // /approve/* and /pair/* render immediately and never wait on (or race) the console workspace bootstrap
   const consoleSurface = route.surface === 'landing' || route.surface === 'app';
@@ -228,42 +230,67 @@ export function App() {
     setSnapshot(next);
   }, []);
 
+  const surfaceKey =
+    route.surface === 'approve' && route.approve
+      ? `approve:${route.approve.kind}:${route.approve.kind === 'drift' ? route.approve.driftId : route.approve.requestId}`
+      : route.surface === 'pair' && route.pairCode
+        ? `pair:${route.pairCode}`
+        : route.surface === 'landing'
+          ? 'landing'
+          : !hydrated
+            ? 'boot'
+            : bootstrapFailed
+              ? 'offline'
+              : 'app';
+
+  const transition = prefersReducedMotion
+    ? { duration: 0 }
+    : { duration: 0.28, ease: [0.22, 1, 0.36, 1] as const };
+
   return (
     <I18nProvider>
-      {route.surface === 'approve' && route.approve ? (
-        <ApprovePassPage route={route.approve} theme={theme} onToggleTheme={toggleTheme} />
-      ) : route.surface === 'pair' && route.pairCode ? (
-        <PairPage code={route.pairCode} theme={theme} onToggleTheme={toggleTheme} />
-      ) : route.surface === 'landing' ? (
-        <LandingPage
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onOpenApp={(view = 'overview') => navigate('app', view)}
-          snapshot={snapshot}
-        />
-      ) : !hydrated ? (
-        <ConsoleBootLoading />
-      ) : bootstrapFailed ? (
-        <ConsoleUnavailable
-          onRetry={() => {
-            setBootstrapFailed(false);
-            setHydrated(false);
-            setRetryNonce((n) => n + 1);
-          }}
-          onBackLanding={() => navigate('landing', 'overview')}
-        />
-      ) : (
-        <AppShell
-          view={route.view}
-          theme={theme}
-          snapshot={snapshot}
-          onSnapshotChange={handleSnapshotChange}
-          onMutatingChange={handleMutatingChange}
-          onNavigateView={(v) => navigate('app', v)}
-          onBackLanding={() => navigate('landing', 'overview')}
-          onToggleTheme={toggleTheme}
-        />
-      )}
+      <motion.div
+        key={surfaceKey}
+        initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={transition}
+        className="min-h-dvh min-w-0"
+      >
+        {route.surface === 'approve' && route.approve ? (
+          <ApprovePassPage route={route.approve} theme={theme} onToggleTheme={toggleTheme} />
+        ) : route.surface === 'pair' && route.pairCode ? (
+          <PairPage code={route.pairCode} theme={theme} onToggleTheme={toggleTheme} />
+        ) : route.surface === 'landing' ? (
+          <LandingPage
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenApp={(view = 'overview') => navigate('app', view)}
+            snapshot={snapshot}
+          />
+        ) : !hydrated ? (
+          <ConsoleBootLoading />
+        ) : bootstrapFailed ? (
+          <ConsoleUnavailable
+            onRetry={() => {
+              setBootstrapFailed(false);
+              setHydrated(false);
+              setRetryNonce((n) => n + 1);
+            }}
+            onBackLanding={() => navigate('landing', 'overview')}
+          />
+        ) : (
+          <AppShell
+            view={route.view}
+            theme={theme}
+            snapshot={snapshot}
+            onSnapshotChange={handleSnapshotChange}
+            onMutatingChange={handleMutatingChange}
+            onNavigateView={(v) => navigate('app', v)}
+            onBackLanding={() => navigate('landing', 'overview')}
+            onToggleTheme={toggleTheme}
+          />
+        )}
+      </motion.div>
     </I18nProvider>
   );
 }

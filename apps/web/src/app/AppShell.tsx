@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   Activity, ArrowLeft, Command, LayoutDashboard, Menu, Moon, Plug, ShieldCheck, Sun, Wallet, X,
 } from 'lucide-react';
@@ -57,6 +58,7 @@ function linkedMandate(): string | null {
 export function AppShell({
   view, theme, snapshot, onSnapshotChange, onMutatingChange, onNavigateView, onBackLanding, onToggleTheme,
 }: AppShellProps) {
+  const prefersReducedMotion = useReducedMotion();
   const { locale, setLocale, t } = useI18n();
   const [range, setRange] = useState<DateRangePreset>('7d');
   const [filters, setFilters] = useState<ActivityFilters>({});
@@ -500,38 +502,50 @@ export function AppShell({
           </div>
         </header>
 
-        {view === 'overview' && (
-          <OverviewPage
-            snapshot={snapshot}
-            range={range}
-            onActivity={openActivity}
-            onNavigate={navigate}
-            onViewMandate={openMandate}
-            busy={busy}
-          />
-        )}
-        {view === 'activity' && (
-          <ActivityPage
-            snapshot={snapshot}
-            range={range}
-            filters={filters}
-            onFiltersChange={setFilters}
-            onViewMandate={openMandate}
-            mutate={mutate}
-            busy={busy}
-          />
-        )}
-        {view === 'mandates' && (
-          <MandatesPage
-            snapshot={snapshot}
-            highlightMandateId={highlightMandateId}
-            mutate={mutate}
-            busy={busy}
-            onNavigate={navigate}
-          />
-        )}
-        {view === 'wallets' && <WalletsPage snapshot={snapshot} mutate={mutate} busy={busy} />}
-        {view === 'connections' && <ConnectionsPage snapshot={snapshot} mutate={mutate} busy={busy} onViewMandate={openMandate} />}
+        <motion.div
+          key={view}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={
+            prefersReducedMotion
+              ? { duration: 0 }
+              : { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const }
+          }
+          className="min-w-0"
+        >
+          {view === 'overview' && (
+            <OverviewPage
+              snapshot={snapshot}
+              range={range}
+              onActivity={openActivity}
+              onNavigate={navigate}
+              onViewMandate={openMandate}
+              busy={busy}
+            />
+          )}
+          {view === 'activity' && (
+            <ActivityPage
+              snapshot={snapshot}
+              range={range}
+              filters={filters}
+              onFiltersChange={setFilters}
+              onViewMandate={openMandate}
+              mutate={mutate}
+              busy={busy}
+            />
+          )}
+          {view === 'mandates' && (
+            <MandatesPage
+              snapshot={snapshot}
+              highlightMandateId={highlightMandateId}
+              mutate={mutate}
+              busy={busy}
+              onNavigate={navigate}
+            />
+          )}
+          {view === 'wallets' && <WalletsPage snapshot={snapshot} mutate={mutate} busy={busy} />}
+          {view === 'connections' && <ConnectionsPage snapshot={snapshot} mutate={mutate} busy={busy} onViewMandate={openMandate} />}
+        </motion.div>
       </main>
 
       <AccountSyncDialog

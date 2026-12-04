@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Loader2, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, Loader2, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
 import { shortHex } from '../data/liveProof';
 import type { WorkspaceSnapshot } from '../domain/types';
@@ -21,8 +21,34 @@ interface AccountSyncDialogProps {
 type PairState =
   | { kind: 'idle' }
   | { kind: 'loading' }
-  | { kind: 'ready'; code: string; pairUrl: string; expiresAt: string; qr: string | null }
+  | { kind: 'ready'; code: string; shortCode: string | null; pairUrl: string; expiresAt: string; qr: string | null }
   | { kind: 'error' };
+
+function formatShortCode(code: string): string {
+  const digits = code.replace(/\D/g, '');
+  return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : code;
+}
+
+function explainClaimError(error: string, status: number, isKo: boolean): string {
+  if (error === 'PAIRING_ALREADY_CLAIMED') {
+    return isKo
+      ? '이미 사용된 1회용 코드입니다. iPhone 기본 카메라로 QR을 찍어 Safari에서 연결됐다면, PC에서 새 QR을 만든 뒤 앱 안의 "카메라로 QR 스캔" 또는 6자리 숫자로 연결해 주세요.'
+      : 'This 1-time code was already used (for example in Safari). Generate a new QR on desktop and scan inside this app or enter the 6-digit code.';
+  }
+  if (error === 'PAIRING_EXPIRED' || status === 410) {
+    return isKo
+      ? '유효시간(10분)이 만료된 코드입니다. PC에서 새 QR 코드를 생성해 주세요.'
+      : 'This pairing code expired (10 min limit). Generate a fresh code on your other device.';
+  }
+  if (error === 'RATE_LIMITED' || status === 429) {
+    return isKo
+      ? '짧은 시간에 너무 많이 시도했습니다. 1분 후 다시 시도해 주세요.'
+      : 'Too many attempts. Please wait a minute and try again.';
+  }
+  return isKo
+    ? '올바르지 않은 코드입니다. PC 화면의 6자리 숫자(예: 482 913), pair_ 코드, 또는 연결 링크 전체를 입력해 주세요.'
+    : 'Code not found. Enter the 6-digit number, pair_ code, or full pairing link.';
+}
 
 const primaryBtn =
   'inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-ink px-4 text-[13.5px] font-medium text-card hover:opacity-90 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
@@ -40,8 +66,140 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
   const [claimCode, setClaimCode] = useState('');
   const [claimPhase, setClaimPhase] = useState<'idle' | 'claiming' | 'done' | 'error'>('idle');
   const [claimMsg, setClaimMsg] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
+
+  const stopScanner = useCallback(() => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setScannerOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!open) stopScanner();
+  }, [open, stopScanner]);
+
+  useEffect(() => () => stopScanner(), [stopScanner]);
+
+  const executeClaim = useCallback(
+    async (rawInput: string) => {
+      const code = rawInput.trim();
+      if (!code) return;
+      setClaimPhase('claiming');
+      setClaimMsg(null);
+      const res = await mapaeClient.claimPairingCode(code);
+      if (!res.ok) {
+        setClaimPhase('error');
+        setClaimMsg(explainClaimError(res.error, res.status, isKo));
+        return;
+      }
+      const fresh = res.data.workspace ?? (await mapaeClient.fetchWorkspace());
+      if (fresh) {
+        await mutate(async () => fresh);
+      }
+      setClaimCode('');
+      setClaimPhase('done');
+      setClaimMsg(
+        isKo ? '다른 기기의 워크스페이스와 동기화되었습니다.' : 'Synced with your other device workspace.',
+      );
+    },
+    [isKo, mutate],
+  );
+
+  useEffect(() => {
+    if (!scannerOpen) return;
+    let active = true;
+    let timerId: number | null = null;
+    setScannerError(null);
+
+    async function start() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setScannerError(
+          isKo
+            ? '이 브라우저에서는 앱 내 카메라 접근을 지원하지 않습니다. 위의 6자리 숫자 코드를 직접 입력해 주세요.'
+            : 'In-app camera is unavailable in this browser. Enter the 6-digit code instead.',
+        );
+        setScannerOpen(false);
+        return;
+      }
+      try {
+        const [{ default: jsQR }, stream] = await Promise.all([
+          import('jsqr'),
+          navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false,
+          }),
+        ]);
+        if (!active) {
+          stream.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play().catch(() => undefined);
+
+        const scanFrame = () => {
+          if (!active) return;
+          const v = videoRef.current;
+          const canvas = canvasRef.current;
+          if (v && canvas && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            const w = Math.min(640, v.videoWidth);
+            const h = Math.round((v.videoHeight / v.videoWidth) * w);
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(v, 0, 0, w, h);
+              const img = ctx.getImageData(0, 0, w, h);
+              const decoded = jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
+              const raw = decoded?.data?.trim();
+              if (raw && (/pair_[a-f0-9]{24}/i.test(raw) || /^\d{6}$/.test(raw.replace(/[\s-]+/g, '')))) {
+                active = false;
+                stopScanner();
+                setClaimCode(raw);
+                void executeClaim(raw);
+                return;
+              }
+            }
+          }
+          timerId = window.setTimeout(scanFrame, 240);
+        };
+        timerId = window.setTimeout(scanFrame, 240);
+      } catch {
+        if (!active) return;
+        setScannerError(
+          isKo
+            ? '카메라 권한이 거부되었거나 카메라를 열 수 없습니다. PC 화면의 6자리 숫자 코드를 입력해 주세요.'
+            : 'Camera permission denied or unavailable. Enter the 6-digit code shown on desktop.',
+        );
+        stopScanner();
+      }
+    }
+
+    void start();
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [scannerOpen, isKo, stopScanner, executeClaim]);
 
   useEffect(() => {
     const panel = dialogRef.current;
@@ -118,6 +276,7 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
     setPair({
       kind: 'ready',
       code: res.data.code,
+      shortCode: res.data.shortCode ?? null,
       pairUrl: res.data.pairUrl,
       expiresAt: res.data.expiresAt,
       qr,
@@ -125,27 +284,8 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
   }
 
   async function handleClaimCode() {
-    const code = claimCode.trim();
-    if (!code || claimPhase === 'claiming') return;
-    setClaimPhase('claiming');
-    setClaimMsg(null);
-    const res = await mapaeClient.claimPairingCode(code);
-    if (!res.ok) {
-      setClaimPhase('error');
-      setClaimMsg(
-        isKo ? '코드가 만료되었거나 올바르지 않습니다. 새 QR 코드를 생성해 주세요.' : t.v2.ownerAuth.pairFailed,
-      );
-      return;
-    }
-    const fresh = res.data.workspace ?? (await mapaeClient.fetchWorkspace());
-    if (fresh) {
-      await mutate(async () => fresh);
-    }
-    setClaimCode('');
-    setClaimPhase('done');
-    setClaimMsg(
-      isKo ? '다른 기기의 워크스페이스와 동기화되었습니다.' : 'Synced with your other device workspace.',
-    );
+    if (claimPhase === 'claiming' || !claimCode.trim()) return;
+    await executeClaim(claimCode);
   }
 
   async function handleRotateCredentials() {
@@ -316,48 +456,120 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
                   />
                 )}
                 <div className="min-w-0 flex-1 space-y-2">
-                  <div className="text-[12.5px] font-medium text-ink">
-                    {isKo ? '1회용 연결 링크 (10분 유효)' : '1-time pairing link (10 min)'}
+                  {pair.shortCode && (
+                    <div className="rounded-[10px] border border-accent/30 bg-accent/[0.06] px-3 py-2">
+                      <div className="text-[11.5px] font-medium text-muted">
+                        {isKo ? 'iPhone 홈 화면 앱(PWA)용 6자리 숫자 코드 (10분 유효)' : '6-digit code for iOS PWA / mobile app (10 min)'}
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <code
+                          data-testid="account-pair-short-code"
+                          className="tnum font-mono text-[22px] font-semibold tracking-[0.14em] text-ink"
+                        >
+                          {formatShortCode(pair.shortCode)}
+                        </code>
+                        <CopyButton text={pair.shortCode} compact />
+                      </div>
+                    </div>
+                  )}
+                  <div className="text-[12px] leading-relaxed text-muted">
+                    {isKo
+                      ? 'iPhone 기본 카메라로 QR을 찍으면 Safari로 열립니다. PWA 앱에 로그인하려면 PWA 안의 "카메라로 QR 스캔" 또는 위 6자리 숫자를 입력하세요.'
+                      : 'iOS Camera opens QR links in Safari. To sign into your installed PWA, use "Scan QR in app" or enter the 6-digit code inside the PWA.'}
                   </div>
                   <div className="flex min-w-0 items-center gap-1 rounded-[8px] border border-line bg-soft/50 py-1 pl-2 pr-1">
-                    <code className="min-w-0 flex-1 font-mono text-[12px] wrap-anywhere text-ink">
+                    <code className="min-w-0 flex-1 font-mono text-[11.5px] wrap-anywhere text-ink">
                       {pair.pairUrl}
                     </code>
                     <CopyButton text={pair.pairUrl} compact />
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[12px] text-muted">
-                    <span>{isKo ? '코드:' : 'Code:'}</span>
-                    <code className="font-mono text-ink">{pair.code}</code>
-                    <CopyButton text={pair.code} compact />
                   </div>
                 </div>
               </div>
             )}
 
-            <div className="border-t border-line pt-3">
-              <label htmlFor="account-claim-code" className="block text-[12.5px] font-medium text-ink-2">
-                {isKo ? '다른 기기에서 발급한 페어링 코드 입력' : 'Enter pairing code from another device'}
-              </label>
-              <div className="mt-1.5 flex flex-wrap gap-2">
+            <div className="border-t border-line pt-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="account-claim-code" className="block text-[12.5px] font-medium text-ink-2">
+                  {isKo ? '이 기기를 PC 워크스페이스에 연결 (PWA 권장)' : 'Link this device to a desktop workspace'}
+                </label>
+                <button
+                  type="button"
+                  data-testid="account-scan-qr-btn"
+                  disabled={claimPhase === 'claiming' || busy}
+                  onClick={() => {
+                    if (scannerOpen) {
+                      stopScanner();
+                    } else {
+                      setScannerError(null);
+                      setClaimMsg(null);
+                      setScannerOpen(true);
+                    }
+                  }}
+                  className={secondaryBtn}
+                >
+                  <Camera size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    {scannerOpen
+                      ? isKo ? '카메라 닫기' : 'Close camera'
+                      : isKo ? '앱 내 카메라로 QR 스캔' : 'Scan QR in app'}
+                  </span>
+                </button>
+              </div>
+
+              {scannerOpen && (
+                <div className="overflow-hidden rounded-[12px] border border-line bg-black/95 p-2" data-testid="inapp-qr-scanner">
+                  <div className="relative aspect-[4/3] w-full overflow-hidden rounded-[8px] bg-black">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      autoPlay
+                      className="h-full w-full object-cover"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-6 rounded-[12px] border-2 border-white/75 shadow-[0_0_0_9999px_rgb(0_0_0/0.35)]"
+                    />
+                  </div>
+                  <canvas ref={canvasRef} className="hidden" />
+                  <p className="mt-2 text-center text-[12px] text-white/80">
+                    {isKo
+                      ? 'PC 화면의 QR 코드를 사각형 안에 비추면 PWA 앱 안에서 바로 로그인됩니다.'
+                      : 'Point at the desktop QR code — signs in directly inside this app without opening Safari.'}
+                  </p>
+                </div>
+              )}
+
+              {scannerError && (
+                <p role="status" className="text-[12.5px] text-down">
+                  {scannerError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
                 <input
                   id="account-claim-code"
                   value={claimCode}
                   onChange={(e) => setClaimCode(e.target.value)}
-                  placeholder="pair_..."
+                  placeholder={isKo ? '6자리 숫자 (예: 482 913) 또는 pair_ 코드 / 링크' : '6-digit code (e.g. 482 913) or pair_ link'}
                   spellCheck={false}
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   className="h-10 min-w-0 flex-1 rounded-[10px] border border-line-strong bg-card px-3 font-mono text-[13.5px] text-ink focus-visible:outline-2 focus-visible:outline-accent"
                 />
                 <button
                   type="button"
+                  data-testid="account-claim-submit"
                   disabled={claimPhase === 'claiming' || !claimCode.trim() || busy}
                   onClick={() => void handleClaimCode()}
                   className={secondaryBtn}
                 >
+                  {claimPhase === 'claiming' && <Loader2 size={14} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />}
                   {isKo ? '기기 연결' : 'Link device'}
                 </button>
               </div>
               {claimMsg && (
-                <p role="status" className={`mt-1.5 text-[13px] ${claimPhase === 'done' ? 'text-money' : 'text-down'}`}>
+                <p role="status" className={`text-[13px] leading-relaxed ${claimPhase === 'done' ? 'text-money' : 'text-down'}`}>
                   {claimMsg}
                 </p>
               )}
