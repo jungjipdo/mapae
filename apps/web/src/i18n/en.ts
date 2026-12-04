@@ -22,6 +22,73 @@ export interface LocaleDict {
     toggleTheme: string;
     dateRange: string;
   };
+  guide: {
+    button: string;
+    mobileButton: string;
+    title: string;
+    dismissForever: string;
+    close: string;
+    startConsole: string;
+    tabs: {
+      walkthrough: string;
+      architecture: string;
+    };
+    isolatedNote: string;
+    walkthrough: {
+      simulatorTitle: string;
+      simulatorSubtitle: string;
+      runDemo: string;
+      runningDemo: string;
+      resetDemo: string;
+      revokePass: string;
+      revokedStatus: string;
+      revokedDetail: string;
+      approveDrift: string;
+      rejectDrift: string;
+      driftPendingLabel: string;
+      driftApprovedStatus: string;
+      driftRejectedStatus: string;
+      passSummaryLabel: string;
+      vaultLabel: string;
+      spentLabel: string;
+      remainingLabel: string;
+      eventsLabel: string;
+      steps: ReadonlyArray<{
+        step: number;
+        title: string;
+        description: string;
+      }>;
+      events: {
+        reviewPulseTitle: string;
+        reviewPulseDetail: string;
+        humidifierTitle: string;
+        humidifierDetail: string;
+        filterTitle: string;
+        filterDetail: string;
+        driftTitle: string;
+        driftDetail: string;
+      };
+    };
+    architecture: {
+      intro: string;
+      rails: ReadonlyArray<{
+        id: 'mandate' | 'erc3009' | 'x402';
+        title: string;
+        subtitle: string;
+        summary: string;
+        highlights: ReadonlyArray<string>;
+      }>;
+      hspTitle: string;
+      hspSubtitle: string;
+      hspSteps: ReadonlyArray<{
+        name: string;
+        detail: string;
+      }>;
+      proofTitle: string;
+      proofIntro: string;
+      openLiveProof: string;
+    };
+  };
   landing: {
     heroEyebrow: string;
     heroLine1: string;
@@ -180,6 +247,8 @@ export interface LocaleDict {
       submit_payment: string;
       query_payment: string;
     };
+    emptyTitle: string;
+    emptyBody: string;
     toastDriftApproved: string;
   };
   mandates: {
@@ -214,6 +283,38 @@ export interface LocaleDict {
     toastApproved: string;
     toastCreated: string;
     toastRevoked: string;
+    wizard: {
+      stepLabel: (step: number, total: number) => string;
+      steps: ReadonlyArray<{
+        title: string;
+        subtitle: string;
+      }>;
+      noConnectedTitle: string;
+      noConnectedBody: string;
+      connectCta: string;
+      quickPurposes: ReadonlyArray<{
+        id: string;
+        category: 'Commerce' | 'Data API' | 'Cloud' | 'Subscriptions';
+        label: string;
+        mission: string;
+      }>;
+      missionLabel: string;
+      missionPlaceholder: string;
+      categoriesLabel: string;
+      vaultFundingLabel: string;
+      vaultAvailableFormula: string;
+      customCapLabel: string;
+      capRangeError: string;
+      capExceedsVault: string;
+      afterAllocationLabel: string;
+      fundingSourceLabel: string;
+      fundingSourceValue: string;
+      zeroKeysNote: string;
+      back: string;
+      next: string;
+      issueCta: string;
+      technicalDetails: string;
+    };
   };
   wallets: {
     availableBalance: string;
@@ -243,6 +344,14 @@ export interface LocaleDict {
     standbyStatus: string;
     toastFunded: string;
     toastConnected: string;
+    vaultTitle: string;
+    vaultSubtitle: string;
+    depositCta: string;
+    availableInVault: string;
+    allocatedToPasses: string;
+    activePassesCount: string;
+    tabVault: string;
+    tabPasses: string;
   };
   connections: {
     connected: string;
@@ -267,6 +376,23 @@ export interface LocaleDict {
     statusReady: string;
     copyFailed: string;
     toastRequestCreated: string;
+    connectCardTitle: string;
+    connectCardSubtitle: string;
+    overlayTitle: string;
+    emptyConnectedTitle: string;
+    emptyConnectedBody: string;
+    overlayTabs: {
+      assistants: string;
+      sync: string;
+      capabilities: string;
+    };
+    connectedBadge: string;
+    readyBadge: string;
+    plainTools: ReadonlyArray<{
+      id: string;
+      title: string;
+      description: string;
+    }>;
   };
   actions: {
     approve: string;
@@ -332,7 +458,7 @@ const enV2 = {
     activeTitle: 'Pass active',
     activeBody: 'Your AI assistant is receiving its scoped token automatically via mapae_poll_approval.',
     tokenPreview: 'Proxy token (masked)',
-    openMandates: 'Open mandates',
+    openMandates: 'Open Payment Passes',
     rejectedTitle: 'Request rejected',
     rejectedBody: 'No authority was issued. The assistant will see a rejected status.',
     notFoundTitle: 'Request not found',
@@ -362,7 +488,7 @@ const enV2 = {
     unpairedTitle: 'Pair this device to approve',
     unpairedBody: 'Drift settlement spends the owner pass, so only a paired owner device can approve it. Nothing was charged. Pair once below, then approve again.',
     pairCodeLabel: '1-time pairing code',
-    pairCodeHint: 'Generate it in Assistants & MCP > Cross-Device Sync on your paired device.',
+    pairCodeHint: 'Generate it in Assistants > Connect > Device Sync on your paired device.',
     pairAndRetry: 'Pair & approve',
     siweAndRetry: 'Sign in once with wallet (SIWE) & approve',
     pairFailed: 'Pairing code is invalid, expired or already used.',
@@ -382,7 +508,7 @@ const enV2 = {
     successBody: 'This browser now shares the same Mapae workspace. No account or password was created.',
     redirecting: 'Opening your console…',
     failedTitle: 'Pairing link expired or already used',
-    failedBody: 'Pairing codes are single-use and expire after 10 minutes. Generate a new one in Assistants & MCP on your other device.',
+    failedBody: 'Pairing codes are single-use and expire after 10 minutes. Generate a new one in Assistants > Connect on your other device.',
     notFoundTitle: 'Unknown pairing code',
     workspace: 'Workspace',
   },
@@ -449,32 +575,32 @@ const enV2 = {
     siweFailed: 'Wallet sign-in was not completed.',
   },
   passes: {
-    title: '1-Time Scoped Spending Authority Passes',
-    note: 'Main wallet stays disconnected. Passes hold scoped spending authority only — never custodial deposits.',
+    title: 'Scoped Payment Passes',
+    note: 'Passes draw scoped allowance from your Mapae Vault without exposing wallet keys.',
     pass: 'Pass address',
     assistant: 'Assistant',
     spentCap: 'Spent / cap',
     remaining: 'Remaining authority',
     status: 'Status',
-    statusActive: 'Active authority',
-    statusSealed: 'Authority sealed · reservation released',
-    statusRevoked: 'Revoked · authority sealed',
-    statusPending: 'Awaiting owner approval',
-    statusExpired: 'Expired · authority sealed',
-    empty: 'No scoped passes yet. Ask an assistant to call mapae_request.',
+    statusActive: 'Active pass',
+    statusSealed: 'Sealed · unused limit returned',
+    statusRevoked: 'Revoked · pass sealed',
+    statusPending: 'Awaiting your approval',
+    statusExpired: 'Expired · pass sealed',
+    empty: 'No payment passes yet. Issue a scoped pass from your Mapae Vault to get started.',
     noAddress: 'Assigned on approval',
   },
   honest: {
-    sandboxOffchain: 'Sandbox simulation (off-chain)',
+    sandboxOffchain: 'Simulated settlement',
     verifiedOn177: 'Verified on HSK Mainnet 177',
     txUnverified: 'Tx recorded (unverified)',
-    ccipSimulated: 'Simulated (Sandbox)',
-    revokedSimulated: 'Revoked · CCIP simulated',
-    sampleData: 'Sample sandbox data',
-    poolsTitle: 'Sandbox Policy Pools (Simulated Limits)',
-    poolsSubtitle: 'Mapae is non-custodial: it never holds your funds. These pools are simulated sandbox policy limits used to exercise caps and reservations.',
-    adjustLimit: 'Adjust Sandbox Limit',
-    limitAdjusted: 'Sandbox limit adjusted',
+    ccipSimulated: 'Simulated revoke',
+    revokedSimulated: 'Revoked',
+    sampleData: 'Sample data',
+    poolsTitle: 'Mapae Vault',
+    poolsSubtitle: 'Allocate and top up spending limits in your Mapae Vault. Your main wallet stays disconnected.',
+    adjustLimit: 'Deposit to Vault',
+    limitAdjusted: 'Vault balance updated',
   },
   ownerAuth: {
     modeSandbox: 'Sandbox Mode',
@@ -484,7 +610,7 @@ const enV2 = {
     title: 'Sign in as the owner to approve',
     body: 'This browser is not signed in to a Mapae owner workspace. Approving issues spending authority, so sign in first. Nothing has been issued yet.',
     pairLabel: '1-time pairing code',
-    pairHint: 'Generate it in Assistants & MCP > Cross-Device Sync on your signed-in device.',
+    pairHint: 'Generate it in Assistants > Connect > Device Sync on your signed-in device.',
     pairCta: 'Pair this device',
     siweCta: '1-Time Wallet SIWE Sign-In',
     sandboxCta: 'Start Sandbox Owner Session',
@@ -529,9 +655,9 @@ export const en: LocaleDict = {
   nav: {
     overview: 'Overview',
     activity: 'Activity',
-    mandates: 'Mandates',
-    wallets: 'Wallets & Rails',
-    connections: 'Assistants & MCP',
+    mandates: 'Payment Passes',
+    wallets: 'Vault & Passes',
+    connections: 'Assistants',
     openApp: 'Open Console',
     backHome: 'Product',
     backToLanding: 'Back to Landing',
@@ -542,6 +668,123 @@ export const en: LocaleDict = {
     lightTheme: 'Light theme',
     toggleTheme: 'Toggle theme',
     dateRange: 'Date range',
+  },
+  guide: {
+    button: 'Guide & Architecture',
+    mobileButton: 'Guide',
+    title: 'Mapae Guide',
+    dismissForever: "Don't show again",
+    close: 'Close',
+    startConsole: 'Start using console',
+    tabs: {
+      walkthrough: 'Interactive Walkthrough',
+      architecture: 'Architecture & Live Proof',
+    },
+    isolatedNote: 'This walkthrough runs isolated inside the Guide and never modifies your workspace ledger.',
+    walkthrough: {
+      simulatorTitle: 'Humidifier Scenario Simulator',
+      simulatorSubtitle: 'Step through a complete autonomous checkout with hard cap enforcement and isolated local state.',
+      runDemo: 'Run Humidifier Demo',
+      runningDemo: 'Running demo…',
+      resetDemo: 'Reset demo',
+      revokePass: 'Revoke pass',
+      revokedStatus: 'Pass revoked · unused limit returned',
+      revokedDetail: 'Pass revoked · unused limit returned',
+      approveDrift: 'Approve +14.6% drift',
+      rejectDrift: 'Reject drift',
+      driftPendingLabel: 'Optional price drift checkpoint (+14.6%) held for your decision',
+      driftApprovedStatus: 'Drift approved & settled in Guide simulation',
+      driftRejectedStatus: 'Drift rejected · no extra charge',
+      passSummaryLabel: 'Scoped Pass mp_demo_94a1',
+      vaultLabel: 'Mapae Vault allocation',
+      spentLabel: 'Spent',
+      remainingLabel: 'Remaining cap',
+      eventsLabel: 'Simulated events',
+      steps: [
+        {
+          step: 1,
+          title: 'Connect Assistant',
+          description: 'Connect Claude Duet via Remote MCP with zero shared private keys.',
+        },
+        {
+          step: 2,
+          title: 'Issue $108.00 Scoped Pass from Vault',
+          description: 'Allocate a single-task $108.00 pass (mp_demo_94a1) from your Mapae Vault.',
+        },
+        {
+          step: 3,
+          title: 'Interactive Humidifier Checkout',
+          description: 'Run metered HTTP 402 lookups, settle the $100.08 humidifier, and watch the $23.04 filter get blocked pre-sign.',
+        },
+        {
+          step: 4,
+          title: 'Ready for Your Workspace',
+          description: 'Start managing your own Vault, connected assistants, and payment passes.',
+        },
+      ],
+      events: {
+        reviewPulseTitle: 'ReviewPulse API (3 metered lookups · HTTP 402)',
+        reviewPulseDetail: '$0.09 · Auto-settled · Remaining $107.91',
+        humidifierTitle: 'HomeCraft Low-Noise Humidifier 4.2L (HSP 7-step)',
+        humidifierDetail: '$100.08 · Settled · Remaining $7.83',
+        filterTitle: 'Replacement Filter 2-Pack',
+        filterDetail: '$23.04 · Blocked · Exceeds Cap (stopped pre-sign, $7.83 intact)',
+        driftTitle: 'Price Drift Checkpoint (+14.6%)',
+        driftDetail: 'Held above 5.0% guardrail until you approve or reject.',
+      },
+    },
+    architecture: {
+      intro: 'Every everyday payment pass is backed by non-custodial on-chain caps, gasless signed authorizations, and verifiable 7-step settlement.',
+      rails: [
+        {
+          id: 'mandate',
+          title: 'Payment Mandate (MapaeRegistry HSK 177 + Chainlink CCIP)',
+          subtitle: 'Pre-sign Worker/Signer DO enforcement & cross-chain kill switch',
+          summary: 'Worker policy and the Signer DO enforce cumulative spending caps and merchant Merkle root scope pre-sign, HashKey Chain (MapaeRegistry) anchors issuance and spend records, and Chainlink CCIP (MapaeMirror) propagates revocation across chains.',
+          highlights: [
+            'Worker & Signer DO enforce cumulative cap and merchant scope pre-sign',
+            'HashKey Chain MapaeRegistry anchors pass issuance and spend records',
+            'Cross-chain revocation propagation via Chainlink CCIP MapaeMirror',
+          ],
+        },
+        {
+          id: 'erc3009',
+          title: 'ERC-3009 (transferWithAuthorization)',
+          subtitle: 'Gasless stablecoin settlement with Signer DO isolation',
+          summary: 'The isolated Signer Durable Object signs EIP-712 transferWithAuthorization payloads only after policy, cap, and drift checks succeed.',
+          highlights: [
+            'Zero private keys exposed inside the AI assistant runtime',
+            'Gasless USDC/USDT execution via EIP-3009 authorizations',
+            'Valid-before window & nonce replay protection',
+          ],
+        },
+        {
+          id: 'x402',
+          title: 'x402 (HTTP 402 Metered API)',
+          subtitle: 'Automated micropayments for pay-per-call APIs',
+          summary: 'Supports pay-per-query intelligence APIs such as ReviewPulse with deterministic quote binding and idempotency keys.',
+          highlights: [
+            'Automatic quote lock (create_order -> get_order)',
+            'Idempotency key & replay guard per metered request',
+            'Auto-settled inside your pass cap without popup fatigue',
+          ],
+        },
+      ],
+      hspTitle: 'HSP 7-Step Settlement Pipeline',
+      hspSubtitle: 'Deterministic sequence executed from quote verification to on-chain finality.',
+      hspSteps: [
+        { name: '1. create_order', detail: 'Merchant locks initial quote' },
+        { name: '2. get_order', detail: 'Gateway re-fetches payTo & live amount' },
+        { name: '3. prepare_payment', detail: 'AP2 PaymentMandate payload constructed' },
+        { name: '4. eip712_sign', detail: 'Isolated Signer DO signs authorization' },
+        { name: '5. finalize_payment', detail: 'Mandate bound on HSP Gateway' },
+        { name: '6. submit_payment', detail: 'EIP-3009 transfer submitted' },
+        { name: '7. query_payment', detail: 'Finality confirmed & cap updated' },
+      ],
+      proofTitle: 'Live On-Chain Proof · DC-0 v2',
+      proofIntro: 'Inspect the live correlated proof across HashKey Chain Mainnet (177) and the Official HSP QA Sepolia payment-safe flow, including 6 live revert proofs.',
+      openLiveProof: 'Open Live Verified Proof',
+    },
   },
   landing: {
     heroEyebrow: 'HashKey Chain · HSP · Chainlink CCIP',
@@ -728,7 +971,7 @@ export const en: LocaleDict = {
   },
   activity: {
     outcomes: { All: 'All', Settled: 'Settled', Held: 'Held', Blocked: 'Blocked' },
-    allRails: 'All rails',
+    allRails: 'All payment methods',
     time: 'Time',
     agent: 'Agent',
     merchantItem: 'Merchant & Item',
@@ -754,11 +997,13 @@ export const en: LocaleDict = {
       submit_payment: 'Submit payment',
       query_payment: 'Query payment',
     },
+    emptyTitle: 'No payment activity recorded yet',
+    emptyBody: 'Payments made by your connected assistants using a scoped pass will appear here.',
     toastDriftApproved: 'Drift Approved',
   },
   mandates: {
     pendingQueue: 'Pending Approval Queue',
-    activeHistorical: 'Active & Historical Mandates',
+    activeHistorical: 'Active & Historical Passes',
     mission: 'Mission',
     allowance: 'Allowance',
     ccipPropagation: 'CCIP Propagation',
@@ -767,16 +1012,16 @@ export const en: LocaleDict = {
     allowedMerchants: 'Allowed merchants',
     capUsd: 'Cap USD',
     delegated: 'Delegated',
-    noHistory: 'No mandate history',
-    wallet: 'Wallet',
+    noHistory: 'No payment passes issued yet',
+    wallet: 'Funding Vault',
     expires: 'Expires',
     categories: 'Categories',
-    parentMandate: 'Parent mandate',
+    parentMandate: 'Parent pass',
     assistant: 'Assistant',
     noAssistants: 'No assistants',
-    noConnectedWallets: 'No connected wallets',
+    noConnectedWallets: 'No Vault available',
     cancel: 'Cancel',
-    createMandate: 'Create mandate',
+    createMandate: 'Issue payment pass',
     close: 'Close',
     hskAnchored: 'Anchored',
     hskRevoked: 'Revoked',
@@ -787,22 +1032,88 @@ export const en: LocaleDict = {
     allowanceBreakdown: (settled, reserved, remaining) =>
       `Settled ${settled} · Reserved ${reserved} · Remaining ${remaining}`,
     toastApproved: 'Approved',
-    toastCreated: 'Mandate created',
+    toastCreated: 'Payment pass created',
     toastRevoked: 'Revoked',
+    wizard: {
+      stepLabel: (step, total) => `${step} / ${total}`,
+      steps: [
+        {
+          title: 'Who is this pass for?',
+          subtitle: 'Choose a connected AI assistant to receive this scoped payment pass.',
+        },
+        {
+          title: 'What is this pass for?',
+          subtitle: 'Pick a quick preset or describe the task and allowed categories.',
+        },
+        {
+          title: 'How much can it spend?',
+          subtitle: 'Set a maximum spending limit allocated from your Mapae Vault.',
+        },
+        {
+          title: 'Issue this payment pass?',
+          subtitle: 'Review the pass limit, scope, and Vault allocation before issuing.',
+        },
+      ],
+      noConnectedTitle: 'No connected AI assistants yet',
+      noConnectedBody: 'Connect an assistant first so Mapae can bind a scoped payment pass to it.',
+      connectCta: 'Connect an assistant',
+      quickPurposes: [
+        {
+          id: 'commerce',
+          category: 'Commerce',
+          label: 'Shopping & Commerce',
+          mission: 'Purchase approved items within budget',
+        },
+        {
+          id: 'data',
+          category: 'Data API',
+          label: 'Research & Data API',
+          mission: 'Metered research and API lookups',
+        },
+        {
+          id: 'cloud',
+          category: 'Cloud',
+          label: 'Cloud & Compute',
+          mission: 'On-demand compute and node credits',
+        },
+        {
+          id: 'subscriptions',
+          category: 'Subscriptions',
+          label: 'Subscriptions',
+          mission: 'Recurring tool or service renewal',
+        },
+      ],
+      missionLabel: 'Task description',
+      missionPlaceholder: 'e.g. Research lookups',
+      categoriesLabel: 'Allowed categories',
+      vaultFundingLabel: 'Allocated from your Mapae Vault as a single-task pass',
+      vaultAvailableFormula: 'Available in Mapae Vault',
+      customCapLabel: 'Custom limit (USD)',
+      capRangeError: 'Enter a spending limit between $0.01 and $10,000.',
+      capExceedsVault: 'Exceeds available Mapae Vault balance.',
+      afterAllocationLabel: 'Vault balance after allocation',
+      fundingSourceLabel: 'Funding source',
+      fundingSourceValue: 'Mapae Vault · 1-time scoped pass',
+      zeroKeysNote: '0 wallet keys shared',
+      back: 'Back',
+      next: 'Next',
+      issueCta: 'Issue payment pass',
+      technicalDetails: 'Technical details',
+    },
   },
   wallets: {
-    availableBalance: 'Available balance',
-    reservedByMandates: 'Reserved by mandates',
-    activeRails: 'Active rails',
+    availableBalance: 'Available in Vault',
+    reservedByMandates: 'Allocated to passes',
+    activeRails: 'Active passes',
     connectedChains: 'Connected chains',
-    connectedWallets: 'Connected Wallets',
-    wallet: 'Wallet',
-    chainAsset: 'Chain & Asset',
-    balanceReserve: 'Balance & Reserve',
-    supportedRails: 'Supported Rails',
+    connectedWallets: 'Mapae Vault',
+    wallet: 'Vault',
+    chainAsset: 'Network & Asset',
+    balanceReserve: 'Balance & Allocated',
+    supportedRails: 'Payment Channels',
     action: 'Action',
-    reservedSuffix: 'Reserved',
-    noWallets: 'No wallets',
+    reservedSuffix: 'Allocated',
+    noWallets: 'No Vault configured',
     settlementMatrix: 'Settlement Matrix',
     rail: 'Rail',
     protocolLayer: 'Protocol Layer',
@@ -816,13 +1127,21 @@ export const en: LocaleDict = {
     amountUsd: 'Amount USD',
     activeStatus: 'Active',
     standbyStatus: 'Standby',
-    toastFunded: 'Wallet Funded',
-    toastConnected: 'Wallet Connected',
+    toastFunded: 'Vault Deposited',
+    toastConnected: 'Vault Activated',
+    vaultTitle: 'Mapae Vault',
+    vaultSubtitle: 'Non-custodial Vault backing your scoped payment passes. Deposit or allocate allowance anytime.',
+    depositCta: 'Deposit to Vault',
+    availableInVault: 'Available in Vault',
+    allocatedToPasses: 'Allocated to passes',
+    activePassesCount: 'Active passes',
+    tabVault: 'Mapae Vault',
+    tabPasses: 'Pass Addresses',
   },
   connections: {
     connected: 'Connected',
     calls24h: 'Calls (24h)',
-    activeTokens: 'Active tokens',
+    activeTokens: 'Active passes',
     surfaces: 'Surfaces',
     assistantsPlugins: 'Assistants & Plugins',
     assistant: 'Assistant',
@@ -835,27 +1154,71 @@ export const en: LocaleDict = {
     tabs: {
       snippet: 'Config Snippet',
       skill: 'SKILL.md Rules',
-      tools: 'MCP 6 Tools',
+      tools: 'Capabilities',
       openapi: 'OpenAPI',
     },
     statusConnected: 'Connected',
     statusReady: 'Ready',
     copyFailed: 'Copy failed',
     toastRequestCreated: 'Request Created',
+    connectCardTitle: 'Connect',
+    connectCardSubtitle: 'Add AI assistant or sync device',
+    overlayTitle: 'Connect Assistant or Device',
+    emptyConnectedTitle: 'No connected assistants yet',
+    emptyConnectedBody: 'Click Connect to add an AI assistant or pair your mobile device.',
+    overlayTabs: {
+      assistants: 'Assistants',
+      sync: 'Device Sync',
+      capabilities: 'Capabilities',
+    },
+    connectedBadge: 'Connected',
+    readyBadge: 'Available',
+    plainTools: [
+      {
+        id: 'mapae_request',
+        title: 'Request payment pass',
+        description: 'Asks you to approve a task description and spend cap before any purchase',
+      },
+      {
+        id: 'mapae_poll_approval',
+        title: 'Check approval status',
+        description: 'Waits for your 1-tap approval and receives the scoped pass',
+      },
+      {
+        id: 'mapae_quote',
+        title: 'Check live price',
+        description: "Fetches and locks the merchant's current price before paying",
+      },
+      {
+        id: 'mapae_pay',
+        title: 'Pay within cap',
+        description: 'Settles inside your limit and approved stores, pausing if the price drifts',
+      },
+      {
+        id: 'mapae_status',
+        title: 'Check balance & receipts',
+        description: 'Shows how much is spent, remaining cap, and receipts',
+      },
+      {
+        id: 'mapae_close',
+        title: 'Close & lock pass',
+        description: 'Seals the pass and releases unused allowance once the task finishes',
+      },
+    ],
   },
   actions: {
     approve: 'Approve',
     revoke: 'Revoke',
     connect: 'Connect',
     connected: 'Connected',
-    topUp: 'Top up',
-    newMandate: 'New mandate',
+    topUp: 'Deposit',
+    newMandate: 'New pass',
     runTest: 'Run request',
     exportCsv: 'Export CSV',
     approveDrift: 'Approve drift',
     copy: 'Copy',
     copied: 'Copied',
-    viewMandate: 'View mandate',
+    viewMandate: 'View pass',
     clearFilters: 'Clear filters',
     actionFailed: 'Action failed',
   },

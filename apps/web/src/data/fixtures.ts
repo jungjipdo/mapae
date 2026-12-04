@@ -795,8 +795,8 @@ export const INITIAL_SNAPSHOT: WorkspaceSnapshot = {
   wallets: [
     {
       id: 'w-safe-hsk',
-      label: 'Sandbox Policy Pool',
-      kind: 'Safe Multisig',
+      label: 'Mapae Vault',
+      kind: 'Session Vault',
       address: '0x8432…0b00',
       chainName: 'HashKey Chain',
       chainId: 177,
@@ -808,8 +808,8 @@ export const INITIAL_SNAPSHOT: WorkspaceSnapshot = {
     },
     {
       id: 'w-base-reserve',
-      label: 'Base Settlement Pool',
-      kind: 'Safe Multisig',
+      label: 'Reserve Vault',
+      kind: 'Session Vault',
       address: '0x6d3a…c95f',
       chainName: 'Base Sepolia',
       chainId: 84532,

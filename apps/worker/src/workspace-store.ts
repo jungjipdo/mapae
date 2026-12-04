@@ -352,8 +352,8 @@ export function createInitialWallets(
     return [
       {
         id: 'w-safe-hsk',
-        label: 'Sandbox Policy Pool',
-        kind: 'Safe Multisig',
+        label: 'Mapae Vault',
+        kind: 'Session Vault',
         address: '0x8432…0b00',
         chainName: 'HashKey Chain',
         chainId: hskChainId,
@@ -365,8 +365,8 @@ export function createInitialWallets(
       },
       {
         id: 'w-base-reserve',
-        label: 'Base Settlement Pool',
-        kind: 'Safe Multisig',
+        label: 'Reserve Vault',
+        kind: 'Session Vault',
         address: '0x90F7…b906',
         chainName: 'Base Sepolia',
         chainId: 84532,

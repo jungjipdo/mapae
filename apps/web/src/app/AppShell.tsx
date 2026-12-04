@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Activity, ArrowLeft, Command, LayoutDashboard, Menu, Moon, Network, Plug, ShieldCheck, Sun, Wallet, X,
+  Activity, ArrowLeft, Command, LayoutDashboard, Menu, Moon, Plug, ShieldCheck, Sun, Wallet, X,
 } from 'lucide-react';
 import type { AppView, DateRangePreset, WorkspaceSnapshot } from '../domain/types';
 import { mapaeClient } from '../data/client';
 import { LocaleToggle, useI18n } from '../i18n';
-import { BrandMark, StatusChip } from '../ui';
+import { BrandMark } from '../ui';
 import { ActivityPage } from './ActivityPage';
 import { ConnectionsPage } from './ConnectionsPage';
+import { ConsoleGuideOverlay } from './ConsoleGuideOverlay';
 import { MandatesPage } from './MandatesPage';
 import { OverviewPage } from './OverviewPage';
 import { WalletsPage } from './WalletsPage';
-import { SandboxProofStrip } from './LiveProofInspector';
+
+export const GUIDE_DISMISSED_KEY = 'mapae-console-guide-dismissed';
 
 export interface AppShellProps {
   view: AppView;
@@ -64,7 +66,13 @@ export function AppShell({
   const [confirmReset, setConfirmReset] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ message: string } | null>(null);
-  const [proofOpen, setProofOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(GUIDE_DISMISSED_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
   const menuRegion = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const toastRegion = useRef<HTMLDivElement>(null);
@@ -80,10 +88,12 @@ export function AppShell({
     document.title = `${t.nav[view]} — ${t.brand.name}`;
   }, [t.brand.name, t.nav, view]);
 
-  // Global Cmd+K / Ctrl+K command palette shortcut
+  // Global Cmd+K / Ctrl+K command palette shortcut (ignored while Guide or any other modal dialog is open)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        const openDialog = document.querySelector('dialog[open]');
+        if (guideOpen || (openDialog && openDialog !== cmdDialog.current)) return;
         event.preventDefault();
         setCmdQuery('');
         setCmdActiveIndex(0);
@@ -93,13 +103,13 @@ export function AppShell({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [guideOpen]);
 
   useEffect(() => {
     const panel = cmdDialog.current;
     if (!panel) return;
-    if (cmdOpen) panel.showModal();
-    else if (panel.open) panel.close();
+    if (cmdOpen && !panel.open) panel.showModal();
+    else if (!cmdOpen && panel.open) panel.close();
   }, [cmdOpen]);
 
   useEffect(() => {
@@ -119,7 +129,13 @@ export function AppShell({
     if (!menuOpen) return;
     menuRegion.current?.querySelector<HTMLButtonElement>('nav button')?.focus();
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !menuRegion.current?.contains(event.target)) setMenuOpen(false);
+      if (
+        event.target instanceof Node &&
+        !menuRegion.current?.contains(event.target) &&
+        !menuButton.current?.contains(event.target)
+      ) {
+        setMenuOpen(false);
+      }
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
@@ -192,22 +208,17 @@ export function AppShell({
     window.history.replaceState(window.history.state, '', pathname + search + '#mandate=' + encodeURIComponent(id));
   }
 
-  function runHumidifierDemo(redirectToActivity = false) {
-    if (snapshot.env !== 'Sandbox') return;
-    let summaryMsg = locale === 'ko' ? '가습기 시나리오 실행 완료' : 'Humidifier mission completed';
-    void mutate(async (current) => {
-      const res = await mapaeClient.runLiveMissionWithSummary(current);
-      summaryMsg =
-        locale === 'ko'
-          ? `가습기 시나리오 실행 완료 (자동 정산 ${res.autoCount}건 · 본결제 ${res.settledCount}건 · 차단 ${res.blockedCount}건${res.heldCount > 0 ? ` · 보류 ${res.heldCount}건` : ''})`
-          : `Humidifier mission done (${res.autoCount} auto · ${res.settledCount} settled · ${res.blockedCount} blocked${res.heldCount > 0 ? ` · ${res.heldCount} held` : ''})`;
-      return res.workspace;
-    }).then((ok) => {
-      if (ok) {
-        setToast({ message: summaryMsg });
-        if (redirectToActivity) navigate('activity');
-      }
-    });
+  function closeGuideSession() {
+    setGuideOpen(false);
+  }
+
+  function dismissGuideForever() {
+    try {
+      window.localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+    setGuideOpen(false);
   }
 
   const commandActions = [
@@ -217,6 +228,17 @@ export function AppShell({
       hint: target === 'overview' ? '/app' : `/app/${target}`,
       run: () => navigate(target),
     })),
+    {
+      id: 'open-guide',
+      label: t.guide.button,
+      hint: locale === 'ko' ? '가이드' : 'Guide',
+      run: () => {
+        setCmdOpen(false);
+        if (cmdDialog.current?.open) cmdDialog.current.close();
+        setConfirmReset(false);
+        setGuideOpen(true);
+      },
+    },
     {
       id: 'toggle-locale',
       label: locale === 'ko' ? 'Switch to English (EN)' : '한국어로 전환 (KO)',
@@ -233,30 +255,6 @@ export function AppShell({
       run: () => {
         onToggleTheme();
         setCmdOpen(false);
-      },
-    },
-    ...(snapshot.env === 'Sandbox'
-      ? [
-          {
-            id: 'run-live-mission',
-            label: locale === 'ko' ? '실시간 가습기 미션 실행' : 'Run live humidifier mission',
-            hint: 'HSP × 402',
-            run: () => {
-              setCmdOpen(false);
-              setConfirmReset(false);
-              runHumidifierDemo(true);
-            },
-          },
-        ]
-      : []),
-    {
-      id: 'inspect-live-proof',
-      label: t.v2.sandbox.inspect,
-      hint: 'DC-0',
-      run: () => {
-        setCmdOpen(false);
-        setConfirmReset(false);
-        setProofOpen(true);
       },
     },
     {
@@ -343,6 +341,8 @@ export function AppShell({
           <button
             type="button"
             onClick={() => {
+              const openDialog = document.querySelector('dialog[open]');
+              if (guideOpen || (openDialog && openDialog !== cmdDialog.current)) return;
               setCmdQuery('');
               setCmdActiveIndex(0);
               setConfirmReset(false);
@@ -360,49 +360,95 @@ export function AppShell({
           {navItems(false)}
         </nav>
 
-        <div className="mt-auto space-y-2 border-t border-line pt-4">
-          <div className="flex items-center gap-2 px-3 py-1.5 text-[13px] text-muted">
-            <Network size={16} strokeWidth={1.5} aria-hidden="true" className="shrink-0" />
-            <span className="truncate">{snapshot.networkLabel}</span>
-          </div>
+        <div className="mt-auto space-y-1.5 border-t border-line pt-4">
+          <button
+            type="button"
+            data-testid="open-guide-button"
+            onClick={() => setGuideOpen(true)}
+            className="flex h-10 w-full items-center rounded-[10px] border border-line bg-card px-3 text-left text-[13.5px] font-medium text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <span className="truncate">{t.guide.button}</span>
+          </button>
           <button type="button" onClick={onBackLanding} className="flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-[14px] font-medium text-ink-2 hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
-            <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />
-            {t.nav.backToLanding}
+            <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" className="shrink-0" />
+            <span className="truncate">{t.nav.backToLanding}</span>
           </button>
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 px-4 pb-10 sm:px-6 lg:px-8">
-        <header className="relative z-10 grid min-w-0 gap-3 py-4 lg:flex lg:min-h-[76px] lg:items-center lg:justify-between">
-          <div ref={menuRegion} className="flex min-w-0 items-center gap-2.5">
-            <button type="button" aria-label={t.brand.homeAria} onClick={onBackLanding} className="grid size-10 shrink-0 place-items-center rounded-full hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent lg:hidden">
-              <BrandMark size={28} showWordmark={false} />
-            </button>
-            <h1 className="min-w-0 truncate text-[24px] font-semibold tracking-[-0.022em] sm:text-[28px]">{t.nav[view]}</h1>
-            <button
-              ref={menuButton}
-              type="button"
-              aria-controls="console-menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(!menuOpen)}
-              className="ml-auto flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-card px-3 text-[14px] font-medium hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent lg:hidden"
-            >
-              {menuOpen ? <X size={16} strokeWidth={1.5} aria-hidden="true" /> : <Menu size={16} strokeWidth={1.5} aria-hidden="true" />}
-              {t.nav.menu}
-            </button>
-            <nav
-              id="console-menu"
-              aria-label="Mobile console"
-              hidden={!menuOpen}
-              className={`absolute inset-x-0 top-14 z-20 grid-cols-3 gap-1.5 rounded-[14px] bg-card p-2 shadow-pop lg:hidden ${menuOpen ? 'grid' : 'hidden'}`}
-            >
-              {navItems(true)}
-            </nav>
+      <main data-workspace-id={snapshot.workspaceId} className="min-w-0 flex-1 px-4 pb-10 sm:px-6 lg:px-8">
+        <header className="relative z-10 flex min-w-0 flex-col gap-2 py-3.5 lg:min-h-[76px] lg:flex-row lg:items-center lg:justify-between lg:py-4">
+          <div className="flex min-w-0 flex-nowrap items-center justify-between gap-1.5 lg:contents">
+            <div ref={menuRegion} className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5 lg:flex-initial">
+              <button type="button" aria-label={t.brand.homeAria} onClick={onBackLanding} className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent lg:hidden">
+                <BrandMark size={26} showWordmark={false} />
+              </button>
+              <h1 className="min-w-0 flex-1 truncate whitespace-nowrap text-[16px] font-semibold tracking-[-0.022em] sm:text-[18px] lg:flex-none lg:text-[28px]">{t.nav[view]}</h1>
+              <nav
+                id="console-menu"
+                aria-label="Mobile console"
+                hidden={!menuOpen}
+                className={`absolute inset-x-0 top-13 z-20 grid-cols-3 gap-1.5 rounded-[14px] bg-card p-2 shadow-pop lg:hidden ${menuOpen ? 'grid' : 'hidden'}`}
+              >
+                {navItems(true)}
+              </nav>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5 lg:order-last lg:gap-2">
+              {(view === 'overview' || view === 'activity') && (
+                <div role="group" aria-label={t.nav.dateRange} className="hidden shrink-0 rounded-[10px] border border-line bg-soft p-0.5 lg:inline-flex">
+                  {ranges.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      aria-pressed={range === preset}
+                      onClick={() => {
+                        setRange(preset);
+                        setFilters((current) => ({ ...current, day: undefined }));
+                      }}
+                      className={`tnum h-8 rounded-[8px] px-2.5 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-accent ${range === preset ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid="open-guide-button-mobile"
+                onClick={() => setGuideOpen(true)}
+                className="inline-flex h-8 shrink-0 items-center justify-center rounded-[9px] border border-line-strong bg-card px-2.5 text-[12px] font-medium whitespace-nowrap text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent sm:text-[12.5px] lg:hidden"
+              >
+                {t.guide.mobileButton}
+              </button>
+              <LocaleToggle compact />
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={themeLabel}
+                title={themeLabel}
+                className="grid size-8 shrink-0 place-items-center rounded-[9px] border border-line bg-card text-ink-2 hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-accent lg:size-9 lg:rounded-[10px]"
+              >
+                <ThemeIcon size={15} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+              <button
+                ref={menuButton}
+                type="button"
+                aria-controls="console-menu"
+                aria-expanded={menuOpen}
+                aria-label={t.nav.menu}
+                onClick={() => setMenuOpen(!menuOpen)}
+                className="grid size-8 shrink-0 place-items-center rounded-[9px] border border-line bg-card text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent sm:flex sm:h-9 sm:w-auto sm:gap-1.5 sm:px-3 lg:hidden"
+              >
+                {menuOpen ? <X size={16} strokeWidth={1.5} aria-hidden="true" /> : <Menu size={16} strokeWidth={1.5} aria-hidden="true" />}
+                <span className="hidden text-[13.5px] font-medium sm:inline">{t.nav.menu}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Crisp Segmented Toolbar — show date range ONLY on Overview & Activity */}
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:w-fit sm:justify-end">
-            {(view === 'overview' || view === 'activity') && (
+          {/* Mobile date range row (Overview & Activity only) */}
+          {(view === 'overview' || view === 'activity') && (
+            <div className="flex justify-end lg:hidden">
               <div role="group" aria-label={t.nav.dateRange} className="inline-flex shrink-0 rounded-[10px] border border-line bg-soft p-0.5">
                 {ranges.map((preset) => (
                   <button
@@ -413,42 +459,15 @@ export function AppShell({
                       setRange(preset);
                       setFilters((current) => ({ ...current, day: undefined }));
                     }}
-                    className={`tnum h-8 rounded-[8px] px-2.5 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-accent ${range === preset ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
+                    className={`tnum h-7 rounded-[8px] px-2.5 text-[12.5px] font-medium focus-visible:outline-2 focus-visible:outline-accent ${range === preset ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
                   >
                     {preset}
                   </button>
                 ))}
               </div>
-            )}
-            <StatusChip
-              label={snapshot.env}
-              tone={snapshot.env === 'Live' ? 'money' : 'neutral'}
-              icon={snapshot.env === 'Live' ? 'live' : 'sandbox'}
-            />
-            <LocaleToggle compact />
-            <button type="button" onClick={onToggleTheme} aria-label={themeLabel} title={themeLabel} className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-line bg-card text-ink-2 hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
-              <ThemeIcon size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          </div>
+            </div>
+          )}
         </header>
-
-        <SandboxProofStrip
-          open={proofOpen}
-          onOpenChange={setProofOpen}
-          workspaceId={snapshot.workspaceId}
-          isSampleData={snapshot.isSampleData}
-          env={snapshot.env}
-          busy={busy}
-          onToggleSample={() => {
-            const enable = !snapshot.isSampleData;
-            void mutate(
-              (current) => mapaeClient.setSampleMode(current, enable),
-              enable
-                ? locale === 'ko' ? '샘플 데모 데이터를 불러왔습니다' : 'Sample demo data loaded'
-                : locale === 'ko' ? '샘플 데이터를 비우고 내 워크스페이스로 돌아왔습니다' : 'Returned to your clean workspace',
-            );
-          }}
-        />
 
         {view === 'overview' && (
           <OverviewPage
@@ -457,7 +476,6 @@ export function AppShell({
             onActivity={openActivity}
             onNavigate={navigate}
             onViewMandate={openMandate}
-            onRunDemo={snapshot.env === 'Sandbox' ? () => runHumidifierDemo(false) : undefined}
             busy={busy}
           />
         )}
@@ -468,15 +486,28 @@ export function AppShell({
             filters={filters}
             onFiltersChange={setFilters}
             onViewMandate={openMandate}
-            onRunDemo={snapshot.env === 'Sandbox' ? () => runHumidifierDemo(false) : undefined}
             mutate={mutate}
             busy={busy}
           />
         )}
-        {view === 'mandates' && <MandatesPage snapshot={snapshot} highlightMandateId={highlightMandateId} mutate={mutate} busy={busy} />}
+        {view === 'mandates' && (
+          <MandatesPage
+            snapshot={snapshot}
+            highlightMandateId={highlightMandateId}
+            mutate={mutate}
+            busy={busy}
+            onNavigate={navigate}
+          />
+        )}
         {view === 'wallets' && <WalletsPage snapshot={snapshot} mutate={mutate} busy={busy} />}
         {view === 'connections' && <ConnectionsPage snapshot={snapshot} mutate={mutate} busy={busy} onViewMandate={openMandate} />}
       </main>
+
+      <ConsoleGuideOverlay
+        open={guideOpen}
+        onClose={closeGuideSession}
+        onDismissForever={dismissGuideForever}
+      />
 
       {/* Command Palette (⌘K) */}
       <dialog

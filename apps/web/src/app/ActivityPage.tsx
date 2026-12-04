@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, CheckCircle2, Clock, Download, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, Download, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
 import type { ActivityRecord, DateRangePreset, HspStepTrace, WorkspaceSnapshot } from '../domain/types';
 import {
@@ -10,8 +10,9 @@ import {
   localizeRelativeTime,
   useI18n,
 } from '../i18n';
-import { AssistantLogo, outcomeIcon, outcomeTone, StatusChip } from '../ui';
+import { AssistantLogo, outcomeTone, StatusChip } from '../ui';
 import type { ActivityFilters, SnapshotMutation } from './AppShell';
+import { presentPaymentChannel } from './passKit';
 
 interface ActivityPageProps {
   snapshot: WorkspaceSnapshot;
@@ -19,7 +20,6 @@ interface ActivityPageProps {
   filters: ActivityFilters;
   onFiltersChange: (next: ActivityFilters) => void;
   onViewMandate: (id: string) => void;
-  onRunDemo?: () => void;
   mutate: SnapshotMutation;
   busy: boolean;
 }
@@ -36,7 +36,7 @@ const stepOrder: HspStepTrace['step'][] = [
   'query_payment',
 ];
 const buttonClass = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-card px-3.5 text-[14px] font-medium whitespace-nowrap hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
-const driftApproveClass = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] bg-ink px-3.5 text-[13px] font-semibold whitespace-nowrap text-card shadow-[0_1px_2px_rgb(18_19_22/0.14),inset_0_1px_0_rgb(255_255_255/0.14)] transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-45';
+const driftApproveClass = 'inline-flex h-9 items-center justify-center rounded-[9px] bg-ink px-3.5 text-[13px] font-semibold whitespace-nowrap text-card shadow-[0_1px_2px_rgb(18_19_22/0.14),inset_0_1px_0_rgb(255_255_255/0.14)] transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-45';
 
 function groupOutcome(outcome: ActivityRecord['outcome']): Exclude<(typeof outcomes)[number], 'All'> {
   if (outcome === 'held_drift') return 'Held';
@@ -58,10 +58,12 @@ function ActivityDrawer({
   const steps = new Map(activity.hspSteps.map((step) => [step.step, step]));
   const orderStep = steps.get('create_order');
   const hasOrderDetails = orderStep?.detail.includes(activity.orderId);
+  const paymentMethodLabel = locale === 'ko' ? '결제 방식' : t.activity.rail;
   const facts = [
     [t.activity.orderId, activity.orderId, false],
     [t.activity.amount, `${formatUsd(activity.amountUsd)} ${activity.asset}`, false],
     [t.activity.quote, `${formatUsd(activity.quotedUsd)} ${activity.asset}`, false],
+    [paymentMethodLabel, presentPaymentChannel(activity.rail, locale), false],
     [t.activity.policyDecision, localizeDynamicText(activity.reason, locale), true],
   ] as const;
   const sandboxOffchain = activity.env === 'Sandbox';
@@ -89,8 +91,12 @@ function ActivityDrawer({
       <div className="flex h-full min-w-0 flex-col">
         <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-4 sm:px-6">
           <div className="min-w-0">
-            <div className="mb-2"><StatusChip label={localizeOutcome(activity.outcome, locale)} tone={outcomeTone(activity.outcome)} icon={outcomeIcon(activity.outcome)} /></div>
-            <h2 id="activity-detail-title" className="wrap-break-word text-lg font-semibold">{localizeDynamicText(activity.item, locale)}</h2>
+            <div className="mb-2">
+              <StatusChip label={localizeOutcome(activity.outcome, locale)} tone={outcomeTone(activity.outcome)} />
+            </div>
+            <h2 id="activity-detail-title" className="wrap-break-word text-lg font-semibold">
+              {localizeDynamicText(activity.item, locale)}
+            </h2>
             <div className="mt-1.5 flex items-center gap-2 text-sm text-muted">
               <AssistantLogo name={activity.assistantName} size={18} />
               <span>{activity.assistantName} · {activity.merchant}</span>
@@ -120,17 +126,20 @@ function ActivityDrawer({
                 const blocked = step?.status === 'blocked';
                 return (
                   <li key={key} className="relative grid min-h-10 grid-cols-[1.125rem_minmax(0,1fr)_auto] items-start gap-2.5 py-1">
-                    {index < stepOrder.length - 1 && <span className="absolute top-5 bottom-[-0.5rem] left-[0.44rem] w-px bg-line-strong" aria-hidden="true" />}
-                    {done ? (
-                      <CheckCircle2 size={15} strokeWidth={1.9} className="relative mt-0.5 bg-card text-money" aria-hidden="true" />
-                    ) : blocked ? (
-                      <ShieldAlert size={15} strokeWidth={1.9} className="relative mt-0.5 bg-card text-warn" aria-hidden="true" />
-                    ) : (
-                      <Clock size={15} strokeWidth={1.75} className="relative mt-0.5 bg-card text-muted" aria-hidden="true" />
+                    {index < stepOrder.length - 1 && (
+                      <span className="absolute top-4 bottom-[-0.5rem] left-[0.3125rem] w-px bg-line-strong" aria-hidden="true" />
                     )}
+                    <span
+                      aria-hidden="true"
+                      className={`relative mt-1.5 size-2.5 rounded-full ring-2 ring-card ${
+                        done ? 'bg-money' : blocked ? 'bg-warn' : 'bg-line-strong'
+                      }`}
+                    />
                     <span title={hasOrderDetails ? step?.detail : undefined}>
                       {t.activity.steps[key]}
-                      <span className="ml-1.5 text-sm text-muted">{done ? t.activity.stepComplete : blocked ? t.activity.stepStopped : step ? t.activity.stepPending : '—'}</span>
+                      <span className="ml-1.5 text-sm text-muted">
+                        {done ? t.activity.stepComplete : blocked ? t.activity.stepStopped : step ? t.activity.stepPending : '—'}
+                      </span>
                     </span>
                     <span className="tnum whitespace-nowrap text-muted">{step ? `${step.latencyMs} ms` : '—'}</span>
                   </li>
@@ -158,7 +167,6 @@ function ActivityDrawer({
         <footer className="flex flex-wrap justify-end gap-2 border-t border-line bg-card px-4 py-3 sm:px-6">
           {activity.outcome === 'held_drift' && (
             <button type="button" onClick={approve} disabled={approveDisabled} className={driftApproveClass}>
-              <ShieldCheck size={14} strokeWidth={2} className="shrink-0 text-[#34c48b]" aria-hidden="true" />
               <span>{t.actions.approveDrift}</span>
             </button>
           )}
@@ -171,7 +179,7 @@ function ActivityDrawer({
   );
 }
 
-export function ActivityPage({ snapshot, range, filters, onFiltersChange, onViewMandate, onRunDemo, mutate, busy }: ActivityPageProps) {
+export function ActivityPage({ snapshot, range, filters, onFiltersChange, onViewMandate, mutate, busy }: ActivityPageProps) {
   const { locale, t } = useI18n();
   const [outcome, setOutcome] = useState<(typeof outcomes)[number]>('All');
   const [rail, setRail] = useState('ALL');
@@ -225,13 +233,20 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
   }
 
   const heldDrifts = snapshot.activities.filter((entry) => entry.outcome === 'held_drift');
+  const paymentMethodLabel = locale === 'ko' ? '결제 방식' : t.activity.rail;
+  const hasAnyFilter = activeFilters.length > 0 || outcome !== 'All' || rail !== 'ALL';
+
+  function clearAllFilters() {
+    setOutcome('All');
+    setRail('ALL');
+    if (activeFilters.length > 0) onFiltersChange({});
+  }
 
   return (
     <div className="grid min-w-0 gap-4">
       {heldDrifts.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warn/45 bg-warn/[0.08] px-4 py-3 text-[13.5px]">
-          <div className="flex min-w-0 items-center gap-2 text-ink">
-            <ShieldAlert size={16} strokeWidth={1.85} className="shrink-0 text-warn" aria-hidden="true" />
+          <div className="min-w-0 text-ink">
             <span className="font-medium">
               {locale === 'ko'
                 ? `견적 대비 +5% 초과 가격 변동으로 보류된 주문 ${heldDrifts.length}건이 있습니다`
@@ -245,14 +260,14 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
               onClick={() => approveDrift(heldDrifts[0].id)}
               className={driftApproveClass}
             >
-              <ShieldCheck size={14} strokeWidth={2} className="shrink-0 text-[#34c48b]" aria-hidden="true" />
               <span>{t.actions.approveDrift}</span>
             </button>
           )}
         </div>
       )}
-      <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-        <div role="group" aria-label={t.activity.status} className="inline-flex max-w-full rounded-[10px] border border-line bg-soft p-0.5">
+
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div role="group" aria-label={t.activity.status} className="inline-flex max-w-full overflow-x-auto rounded-[10px] border border-line bg-soft p-0.5">
           {outcomes.map((key) => (
             <button
               key={key}
@@ -262,15 +277,24 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
                 setOutcome(key);
                 if (filters.outcome) onFiltersChange({ ...filters, outcome: undefined });
               }}
-              className={`h-9 rounded-[8px] px-3 text-[14px] font-medium focus-visible:outline-2 focus-visible:outline-accent ${outcome === key ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
+              className={`h-9 whitespace-nowrap rounded-[8px] px-2.5 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-accent sm:px-3 sm:text-[14px] ${outcome === key ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'}`}
             >
               {t.activity.outcomes[key]}
             </button>
           ))}
         </div>
-        <select aria-label={t.activity.rail} value={rail} onChange={(event) => setRail(event.target.value)} className="h-10 max-w-full rounded-[10px] border border-line-strong bg-card px-3 text-[14px] text-ink focus-visible:outline-2 focus-visible:outline-accent">
+        <select
+          aria-label={paymentMethodLabel}
+          value={rail}
+          onChange={(event) => setRail(event.target.value)}
+          className="h-10 min-w-0 max-w-full rounded-[10px] border border-line-strong bg-card px-3 text-[13.5px] text-ink focus-visible:outline-2 focus-visible:outline-accent sm:text-[14px]"
+        >
           <option value="ALL">{t.activity.allRails}</option>
-          {[...rails].map((item) => <option key={item} value={item}>{item}</option>)}
+          {[...rails].map((item) => (
+            <option key={item} value={item}>
+              {presentPaymentChannel(item, locale)}
+            </option>
+          ))}
         </select>
         <button type="button" onClick={() => mapaeClient.exportActivitiesCsv(ledger)} className={`ml-auto ${buttonClass}`}>
           <Download size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -279,7 +303,7 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
       </div>
 
       {activeFilters.length > 0 && (
-        <div role="group" aria-label="Active filters" className="flex flex-wrap gap-2">
+        <div role="group" aria-label="Active filters" className="flex flex-wrap items-center gap-2">
           {activeFilters.map((key) => (
             <button
               key={key}
@@ -291,6 +315,13 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
               {formatFilterChip(key, filters[key] ?? '')}<X size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
           ))}
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="inline-flex h-9 items-center rounded-[8px] px-2.5 text-[13px] font-medium text-muted hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            {t.actions.clearFilters}
+          </button>
         </div>
       )}
 
@@ -301,7 +332,7 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
               <th scope="col" className="px-4 py-3.5 font-medium">{t.activity.time}</th>
               <th scope="col" className="px-4 py-3.5 font-medium">{t.activity.agent}</th>
               <th scope="col" className="px-4 py-3.5 font-medium">{t.activity.merchantItem}</th>
-              <th scope="col" className="px-4 py-3.5 font-medium">{t.activity.rail}</th>
+              <th scope="col" className="px-4 py-3.5 font-medium">{paymentMethodLabel}</th>
               <th scope="col" className="px-4 py-3.5 text-right font-medium">{t.activity.amount}</th>
               <th scope="col" className="px-4 py-3.5 font-medium">{t.activity.status}</th>
               <th scope="col" className="px-4 py-3.5 text-right font-medium">{t.activity.action}</th>
@@ -312,18 +343,62 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
               <tr
                 key={record.id}
                 onClick={() => setSelectedRef({ id: record.id, orderId: record.orderId })}
-                className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1.5 px-4 py-4 hover:bg-soft/55 focus-within:bg-soft/55 md:table-row"
+                className="block cursor-pointer hover:bg-soft/55 focus-within:bg-soft/55 md:table-row"
               >
-                <td className="order-5 tnum whitespace-nowrap text-muted md:px-4 md:py-4" title={record.occurredAt}>
+                {/* Compact 2-line mobile ledger row (< md) */}
+                <td className="block px-4 py-3 md:hidden">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-haspopup="dialog"
+                      onClick={(event) => { event.stopPropagation(); setSelectedRef({ id: record.id, orderId: record.orderId }); }}
+                      className="min-w-0 flex-1 truncate rounded-[6px] text-left text-[14.5px] font-medium text-ink hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      {localizeDynamicText(record.item, locale)}
+                    </button>
+                    <span className="tnum shrink-0 text-[14.5px] font-semibold whitespace-nowrap text-ink">
+                      {formatUsd(record.amountUsd)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[12.5px] text-muted">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <AssistantLogo name={record.assistantName} size={16} />
+                      <span className="truncate">{record.assistantName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{record.merchant}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <StatusChip label={localizeOutcome(record.outcome, locale)} tone={outcomeTone(record.outcome)} />
+                      <time className="tnum whitespace-nowrap" dateTime={record.occurredAt} title={record.occurredAt}>
+                        {localizeRelativeTime(record.relativeTime, locale)}
+                      </time>
+                    </div>
+                  </div>
+                  {record.outcome === 'held_drift' && (
+                    <div className="mt-2 flex justify-end">
+                      <button
+                        type="button"
+                        disabled={busy || !canApprove(record)}
+                        onClick={(event) => { event.stopPropagation(); approveDrift(record.id); }}
+                        className={driftApproveClass}
+                      >
+                        <span>{t.actions.approveDrift}</span>
+                      </button>
+                    </div>
+                  )}
+                </td>
+
+                {/* Desktop table cells (>= md) */}
+                <td className="hidden tnum whitespace-nowrap text-muted md:table-cell md:px-4 md:py-4" title={record.occurredAt}>
                   <time dateTime={record.occurredAt}>{localizeRelativeTime(record.relativeTime, locale)}</time>
                 </td>
-                <td className="order-3 min-w-0 font-medium text-ink-2 md:px-4 md:py-4">
+                <td className="hidden min-w-0 font-medium text-ink-2 md:table-cell md:px-4 md:py-4">
                   <span className="inline-flex items-center gap-2">
                     <AssistantLogo name={record.assistantName} size={20} />
                     <span className="wrap-break-word">{record.assistantName}</span>
                   </span>
                 </td>
-                <td className="order-1 min-w-0 md:px-4 md:py-4">
+                <td className="hidden min-w-0 md:table-cell md:px-4 md:py-4">
                   <button
                     type="button"
                     aria-haspopup="dialog"
@@ -334,12 +409,16 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
                   </button>
                   <div className="mt-0.5 text-[13px] wrap-break-word text-muted">{record.merchant}</div>
                 </td>
-                <td className="order-4 justify-self-end text-right text-muted md:px-4 md:py-4 md:text-left">{record.rail}</td>
-                <td className="order-2 tnum text-right text-[15px] font-semibold whitespace-nowrap text-ink md:px-4 md:py-4">{formatUsd(record.amountUsd)}</td>
-                <td className="order-6 justify-self-end md:px-4 md:py-4">
-                  <StatusChip label={localizeOutcome(record.outcome, locale)} tone={outcomeTone(record.outcome)} icon={outcomeIcon(record.outcome)} />
+                <td className="hidden text-muted md:table-cell md:px-4 md:py-4">
+                  {presentPaymentChannel(record.rail, locale)}
                 </td>
-                <td className={`order-7 col-span-2 justify-self-end text-right md:px-4 md:py-4 ${record.outcome === 'held_drift' ? '' : 'hidden md:table-cell'}`}>
+                <td className="hidden tnum text-right text-[15px] font-semibold whitespace-nowrap text-ink md:table-cell md:px-4 md:py-4">
+                  {formatUsd(record.amountUsd)}
+                </td>
+                <td className="hidden md:table-cell md:px-4 md:py-4">
+                  <StatusChip label={localizeOutcome(record.outcome, locale)} tone={outcomeTone(record.outcome)} />
+                </td>
+                <td className="hidden text-right md:table-cell md:px-4 md:py-4">
                   {record.outcome === 'held_drift' && (
                     <button
                       type="button"
@@ -347,7 +426,6 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
                       onClick={(event) => { event.stopPropagation(); approveDrift(record.id); }}
                       className={driftApproveClass}
                     >
-                      <ShieldCheck size={14} strokeWidth={2} className="shrink-0 text-[#34c48b]" aria-hidden="true" />
                       <span>{t.actions.approveDrift}</span>
                     </button>
                   )}
@@ -358,28 +436,22 @@ export function ActivityPage({ snapshot, range, filters, onFiltersChange, onView
               <tr className="block md:table-row">
                 <td colSpan={7} className="block px-4 py-12 text-center md:table-cell">
                   <p className="text-[15px] font-medium text-ink">
-                    {snapshot.activities.length === 0
-                      ? locale === 'ko' ? '아직 기록된 결제 내역이 없습니다' : 'No payment activity recorded yet'
-                      : t.activity.noMatching}
+                    {snapshot.activities.length === 0 ? t.activity.emptyTitle : t.activity.noMatching}
                   </p>
-                  {snapshot.activities.length === 0 && (
-                    <div className="mt-2 flex flex-col items-center gap-3">
-                      <p className="text-[13.5px] text-muted">
-                        {locale === 'ko'
-                          ? 'AI 비서가 결제하거나 가습기 시나리오를 실행하면 7단계 HSP 트레이스와 함께 여기에 기록됩니다.'
-                          : 'Payments from your AI assistant or a Sandbox mission run will appear here with full 7-step HSP traces.'}
-                      </p>
-                      {onRunDemo && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={onRunDemo}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-ink px-4 text-[13.5px] font-medium text-card hover:opacity-90 disabled:opacity-50"
-                        >
-                          {locale === 'ko' ? '가습기 시나리오 체험' : 'Run humidifier test'}
-                        </button>
-                      )}
-                    </div>
+                  {snapshot.activities.length === 0 ? (
+                    <p className="mt-1.5 text-[13.5px] text-muted">
+                      {t.activity.emptyBody}
+                    </p>
+                  ) : (
+                    hasAnyFilter && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className={`${buttonClass} mt-3`}
+                      >
+                        {t.actions.clearFilters}
+                      </button>
+                    )
                   )}
                 </td>
               </tr>

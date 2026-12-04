@@ -95,8 +95,9 @@ class CdpClient {
 
 /** Plain cookieless JSON-RPC MCP call from the "AI assistant" side (never shares the browser's cookies). */
 let rpcId = 1000;
-async function mcp(name, args) {
-  const res = await fetch(`${BASE_URL}/mcp`, {
+async function mcp(name, args, wsId = null) {
+  const endpoint = wsId ? `${BASE_URL}/mcp?ws=${encodeURIComponent(wsId)}` : `${BASE_URL}/mcp`;
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args } }),
@@ -112,6 +113,43 @@ async function mcp(name, args) {
     throw err;
   }
   return rpc.result?.structuredContent;
+}
+
+async function mcpInitialize(clientName, wsId) {
+  const endpoint = wsId ? `${BASE_URL}/mcp?ws=${encodeURIComponent(wsId)}` : `${BASE_URL}/mcp`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: ++rpcId,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: clientName, version: '1.0.0' },
+      },
+    }),
+  });
+  const text = await res.text();
+  const jsonText = (res.headers.get('content-type') || '').includes('text/event-stream')
+    ? text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).pop()
+    : text;
+  const rpc = JSON.parse(jsonText);
+  if (rpc.error) {
+    throw new Error(`MCP initialize error: ${rpc.error.message}`);
+  }
+  return rpc.result;
+}
+
+async function closeGuideIfOpen(page, forever = false) {
+  await sleep(150);
+  const isOpen = await page.eval(`Boolean(document.querySelector('[data-testid="console-guide-dialog"][open]'))`);
+  if (!isOpen) return false;
+  const btnTestId = forever ? 'guide-dismiss-forever' : 'guide-close';
+  await page.eval(`document.querySelector('[data-testid="${btnTestId}"]').click()`);
+  await page.waitFor(`!document.querySelector('[data-testid="console-guide-dialog"][open]')`, `Guide closed (${btnTestId})`);
+  return true;
 }
 
 /** Opens a brand-new, cookie-isolated BrowserContext (fresh incognito-like profile) inside the same Chrome. */
@@ -185,9 +223,18 @@ async function run() {
       mobile: false,
     });
 
-    // 1. Landing Page + ManifestoBeat ($108 removed EN/KO) + StoryDeck $90 cap preset + 1->4 slides
+    // 1. Landing Page + ManifestoBeat ($108 removed EN/KO) + StoryDeck $90 cap preset + 1->4 slides + NO Guide on Landing
     await cdp.send('Page.navigate', { url: `${BASE_URL}/` });
     await cdp.waitFor(`document.querySelector('h1') && document.body.innerText.includes('Give your AI a pass')`, 'Landing EN load');
+
+    const landingGuideAudit = await cdp.eval(`({
+      hasDesktopBtn: Boolean(document.querySelector('[data-testid="open-guide-button"]')),
+      hasMobileBtn: Boolean(document.querySelector('[data-testid="open-guide-button-mobile"]')),
+      hasGuideDialog: Boolean(document.querySelector('[data-testid="console-guide-dialog"]')),
+    })`);
+    assert.equal(landingGuideAudit.hasDesktopBtn, false, 'Landing page must NOT have open-guide-button');
+    assert.equal(landingGuideAudit.hasMobileBtn, false, 'Landing page must NOT have open-guide-button-mobile');
+    assert.equal(landingGuideAudit.hasGuideDialog, false, 'Landing page must NOT render console-guide-dialog');
 
     await cdp.eval(`(() => {
       localStorage.setItem('mapae-theme', 'light');
@@ -239,7 +286,7 @@ async function run() {
     assert.ok(step4Text.includes('Cap & revoke'), `StoryDeck Step 4 tab title mismatch: ${step4Text}`);
     assert.ok(step4Text.includes('Pre-sign ceiling enforcement') && step4Text.includes('Cross-chain pass revocation'), `StoryDeck Step 4 static explanation missing: ${step4Text}`);
     assert.ok(!step4Text.includes('Test one-tap freeze'), `StoryDeck Step 4 should not render mock freeze toggle button`);
-    console.log(`[1/14] Landing + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 static Cap & revoke -> PASS`);
+    console.log(`[1/14] Landing (no Guide) + ManifestoBeat ($108 gone -> ${manifestoShot}) + StoryDeck $90 preset & 1->4 static Cap & revoke -> PASS`);
 
     // 1b. 375px / 390px Landing: zero horizontal overflow and the header "Open Console" button fully on-screen
     for (const width of [375, 390]) {
@@ -264,26 +311,77 @@ async function run() {
     await cdp.waitFor(`document.querySelector('[data-testid="landing-open-console"]')`, 'Landing 1440 reload');
     console.log(`[1b] Landing 375/390px zero overflow + Open Console right edge <= 390 (${landingMobileShot}) -> PASS`);
 
-    // 2. Open Console & verify clean default state (0 fake spend, 0 fake connected assistants, guided 3-step workflow!)
+    // 2. Open Console -> Guide auto-opens -> Isolated Humidifier simulator -> Close (re-opens on reload) -> Don't show again (stays closed on reload) -> Reopen via side button -> Clean Console Default
     await cdp.eval(`Array.from(document.querySelectorAll('header button')).find(b => b.innerText.includes('Open Console')).click()`);
-    await cdp.waitFor(`location.pathname === '/app' && document.body.innerText.includes('Available pass allowance') && document.querySelector('[data-testid="guided-workflow"]')`, 'Console Overview clean load');
+    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide auto-opens on Console entry');
+    await cdp.waitFor(`document.querySelector('[data-testid="guide-isolated-note"]')`, 'Guide isolated simulation note');
+
+    // Run Tab 1 isolated Humidifier simulator (never mutates main Workspace!)
+    await cdp.eval(`document.querySelector('[data-testid="guide-run-humidifier"]').click()`);
+    await cdp.waitFor(`(() => {
+      const spent = document.querySelector('[data-testid="guide-sim-spent"]')?.innerText || '';
+      const rem = document.querySelector('[data-testid="guide-sim-remaining"]')?.innerText || '';
+      const ev = document.querySelector('[data-testid="guide-sim-events"]')?.innerText || '';
+      const drift = document.querySelector('[data-testid="guide-sim-drift-box"]');
+      return spent.includes('$100.17') && rem.includes('$7.83') && ev.includes('Exceeds Cap') && Boolean(drift);
+    })()`, 'Guide Tab 1 isolated Humidifier simulation');
+    await cdp.eval(`document.querySelector('[data-testid="guide-approve-drift"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="guide-sim-drift-box"]')?.innerText.includes('Drift approved & settled in Guide simulation')`, 'Guide local drift approved');
+
+    // "Close" (guide-close) closes session-only -> auto-opens again on reload
+    await cdp.eval(`document.querySelector('[data-testid="guide-close"]').click()`);
+    await cdp.waitFor(`!document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide closed via Close');
+    await cdp.send('Page.reload');
+    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide re-opens on reload after session Close');
+
+    // "Don't show again" (guide-dismiss-forever) -> stays closed on reload
+    await cdp.eval(`document.querySelector('[data-testid="guide-dismiss-forever"]').click()`);
+    await cdp.waitFor(`!document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide dismissed forever');
+    await cdp.send('Page.reload');
+    await cdp.waitFor(`location.pathname === '/app' && document.body.innerText.includes('Available pass allowance')`, 'Console Overview reload after Don\'t show again');
+    await sleep(350);
+    const guideReopenedAfterDismiss = await cdp.eval(`Boolean(document.querySelector('[data-testid="console-guide-dialog"][open]'))`);
+    assert.equal(guideReopenedAfterDismiss, false, 'Guide must stay closed on reload after Don\'t show again');
+
+    // Reopen via side Guide button -> close via guide-start-console
+    await cdp.eval(`document.querySelector('[data-testid="open-guide-button"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide reopened via side button');
+    await cdp.eval(`document.querySelector('[data-testid="guide-start-console"]').click()`);
+    await cdp.waitFor(`!document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide closed via Start using console');
+
     const overviewTitle = await cdp.eval(`document.title`);
     assert.ok(overviewTitle.startsWith('Overview'), `Expected per-view title starting with Overview, got: ${overviewTitle}`);
     const cleanAudit = await cdp.eval(`(() => {
       const txt = document.body.innerText;
+      const headerTxt = document.querySelector('header')?.innerText || '';
       return {
         hasFakeSpend: txt.includes('$1,219.77'),
         hasZeroAllowance: txt.includes('$0.00'),
         hasZeroConnected: txt.includes('0 / 10'),
+        hasZeroActivities: txt.includes('0 settled · 0 blocked or held'),
+        hasSandboxBadge: /\\bSandbox\\b/i.test(headerTxt),
+        hasProofStrip: Boolean(document.querySelector('[data-testid="sandbox-proof-strip"]')),
+        hasGuidedWorkflow: Boolean(document.querySelector('[data-testid="guided-workflow"]')),
+        hasHumidifier: /humidifier/i.test(txt),
       };
     })()`);
     assert.equal(cleanAudit.hasFakeSpend, false, 'Clean workspace must NOT show fake $1,219.77 spend');
     assert.equal(cleanAudit.hasZeroAllowance, true, 'Clean workspace must show $0.00 available pass allowance');
     assert.equal(cleanAudit.hasZeroConnected, true, 'Clean workspace must show 0 / 10 connected assistants');
-    await sleep(400);
-    console.log(`[2/14] Console Clean Default ($0.00 allowance, 0/10 connected, 3-step guide) + Title ("${overviewTitle}") -> PASS`);
+    assert.equal(cleanAudit.hasZeroActivities, true, 'Guide Humidifier simulator must NOT mutate main workspace activities');
+    assert.equal(cleanAudit.hasSandboxBadge, false, 'Header must NOT display Sandbox badge');
+    assert.equal(cleanAudit.hasProofStrip, false, 'Console must NOT render sandbox-proof-strip');
+    assert.equal(cleanAudit.hasGuidedWorkflow, false, 'Overview must NOT render guided-workflow');
+    assert.equal(cleanAudit.hasHumidifier, false, 'Overview must NOT render Humidifier scenario');
 
-    // 2b. 390px Console: KPI #1 value (e.g. $1,219.77) never truncated
+    // Also confirm Activity page has 0 activities (Guide simulation stayed isolated), then return to Overview
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Activity')).click()`);
+    await cdp.waitFor(`location.pathname === '/app/activity' && document.body.innerText.includes('No payment activity recorded yet')`, 'Activity clean default (0 activities)');
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Overview')).click()`);
+    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="kpi-value"]')`, 'Return to Overview');
+    console.log(`[2/14] Console Clean Default ($0.00, 0/10, 0 activities) + Guide Auto-Open/Close/Dismiss/Reopen + Isolated Humidifier Sim + Title ("${overviewTitle}") -> PASS`);
+
+    // 2b. 390px Console: KPI #1 value never truncated
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await sleep(500);
     await cdp.waitFor(`document.querySelector('[data-testid="kpi-value"]')`, 'Console KPI value at 390px');
@@ -298,32 +396,51 @@ async function run() {
     await sleep(300);
     console.log(`[2b] Console 390px KPI #1 "${kpiAudit.text}" not truncated (${kpiShot}) -> PASS`);
 
-    // 3. Assistants & MCP: Configure drawer (all 4 tabs + isolated ?ws= URL) -> Run request -> Approve -> One-Time Token Handoff + Live Payment + 5s Poll Stability + Reload Persistence!
-    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Assistants')).click()`);
-    await cdp.waitFor(`location.pathname === '/app/connections' && document.body.innerText.includes('Claude Duet')`, 'Assistants & MCP view');
+    // 3. Verify 0-connected NewMandateDialog empty-state CTA -> Connections 0-connected -> Overlay (plain MCP tools) -> Configure (4 tabs + ?ws=) -> Simulate -> Approve -> mpt_ HTTP 402 Pay -> 5s Poll + Reload!
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Payment Passes')).click()`);
+    await cdp.waitFor(`location.pathname === '/app/mandates'`, 'Payment Passes 0-connected guard check');
+    await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('New pass')).click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="new-mandate-dialog"][open]') && document.querySelector('[data-testid="no-connected-assistants"]')`, 'Wizard shows no-connected-assistants empty state when 0 assistants connected');
+    await cdp.eval(`document.querySelector('[data-testid="no-connected-assistants"] button').click()`);
+    await cdp.waitFor(`location.pathname === '/app/connections' && !document.querySelector('[data-testid="new-mandate-dialog"][open]') && document.querySelector('[data-testid="open-connect-overlay"]')`, 'Connect an assistant CTA navigated to Assistants 0-connected view');
 
-    await cdp.eval(`(() => {
-      const firstRow = document.querySelector('ul.divide-y > li');
-      Array.from(firstRow.querySelectorAll('button')).find(b => b.innerText.includes('Configure')).click();
-    })()`);
-    await cdp.waitFor(`document.querySelector('dialog[open]') && document.querySelector('dialog[open]').innerText.includes('${BASE_URL}/mcp?ws=')`, 'Configure drawer isolated live MCP URL');
-    // Cycle all 4 tabs cleanly
+    const zeroConnectedAudit = await cdp.eval(`({
+      connectedCards: document.querySelectorAll('[data-testid="connected-assistant-card"]').length,
+      hasEmptyTitle: document.body.innerText.includes('No connected assistants yet'),
+    })`);
+    assert.equal(zeroConnectedAudit.connectedCards, 0, '0-connected state must render 0 connected-assistant-card items');
+    assert.equal(zeroConnectedAudit.hasEmptyTitle, true, '0-connected state must render clean Connect empty card copy');
+
+    await cdp.eval(`document.querySelector('[data-testid="open-connect-overlay"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="connect-assistant-dialog"][open]')`, 'Connect assistant dialog open');
+
+    // Verify plain-language MCP capabilities tab (no raw mapae_request(...) signatures)
+    await cdp.eval(`document.querySelector('#connect-overlay-tab-capabilities').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="connect-assistant-dialog"] [data-testid="mcp-tool-list"]')`, 'Overlay plain-language MCP tool list');
+    const plainToolsText = await cdp.eval(`document.querySelector('[data-testid="connect-assistant-dialog"] [data-testid="mcp-tool-list"]').innerText`);
+    assert.ok(plainToolsText.includes('Request payment pass') && plainToolsText.includes('Pay within cap'), `Missing plain-language MCP tool descriptions: ${plainToolsText}`);
+    assert.ok(!/mapae_request\s*\(/i.test(plainToolsText), `Raw mapae_request(...) signature leaked in plain tool list: ${plainToolsText}`);
+
+    // Back to Assistants tab in overlay -> verify Claude Duet live ?ws= URL -> open Configure drawer (4 tabs)
+    await cdp.eval(`document.querySelector('#connect-overlay-tab-assistants').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="connect-assistant-dialog"]').innerText.includes('${BASE_URL}/mcp?ws=')`, 'Connect overlay isolated live MCP URL');
+    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="connect-assistant-dialog"] button')).find(b => b.innerText.trim() === 'Configure').click()`);
+    await cdp.waitFor(`document.querySelector('dialog[open]') && !document.querySelector('[data-testid="connect-assistant-dialog"][open]') && document.querySelector('dialog[open]').innerText.includes('${BASE_URL}/mcp?ws=')`, 'Configure drawer isolated live MCP URL');
+
+    // Cycle all 4 tabs cleanly and verify plain-language tools & OpenAPI server URL
     for (let tIdx = 1; tIdx <= 3; tIdx++) {
       await cdp.eval(`document.querySelector('dialog[open] #config-tab-${tIdx}').click()`);
       await sleep(120);
+      if (tIdx === 2) {
+        const drawerTools = await cdp.eval(`document.querySelector('dialog[open] [data-testid="mcp-tool-list"]')?.innerText || ''`);
+        assert.ok(drawerTools.includes('Request payment pass') && !/mapae_request\s*\(/i.test(drawerTools), `Drawer tools tab leaked raw signature: ${drawerTools}`);
+      }
     }
     await cdp.waitFor(`document.querySelector('dialog[open] pre').innerText.includes('${BASE_URL}')`, 'OpenAPI tab live server URL');
-    await cdp.eval(`document.querySelector('dialog[open] button[aria-label="Close"]').click()`);
-    await sleep(200);
 
-    // Click 'Simulate request' -> jump to Mandates -> Approve -> capture real one-time mpt_ token!
-    await cdp.eval(`(() => {
-      const firstRow = document.querySelector('ul.divide-y > li');
-      const runBtn = firstRow.querySelector('[data-testid="simulate-request"]');
-      if (!runBtn) throw new Error('Simulate request button not found');
-      runBtn.click();
-    })()`);
-    await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('Merchant quote review')`, 'Simulate request -> Mandates');
+    // Click 'Run request' (simulate-request) -> jump to Payment Passes -> Approve -> capture real one-time mpt_ token!
+    await cdp.eval(`document.querySelector('dialog[open] [data-testid="simulate-request"]').click()`);
+    await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('Merchant quote review')`, 'Simulate request -> Payment Passes');
 
     await cdp.eval(`(() => {
       const queue = document.querySelector('section[aria-labelledby="approval-queue"]');
@@ -337,7 +454,7 @@ async function run() {
     // Wait 5s (past a 4s poll tick) to prove epoch/revision guard prevents revert!
     await sleep(5000);
     const stillActiveAfterPoll = await cdp.eval(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`);
-    assert.equal(stillActiveAfterPoll, true, 'Approved mandate reverted after background poll!');
+    assert.equal(stillActiveAfterPoll, true, 'Approved pass reverted after background poll!');
 
     // Prove the browser-issued one-time token actually settles a strict 2-step HTTP 402 ReviewPulse call inside the SAME isolated workspace cookie!
     const livePayStatus = await cdp.eval(`(async () => {
@@ -362,37 +479,66 @@ async function run() {
     assert.equal(livePayStatus.decision, 'auto_settled');
 
     await cdp.send('Page.reload');
-    await cdp.waitFor(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`, 'Reload persistence of approved mandate');
-    console.log('[3/14] Configure (4 tabs + ?ws=) -> Run request -> 1-Tap Approve -> One-Time mpt_ Live Pay -> 5s Poll + Reload -> PASS');
+    await cdp.waitFor(`document.querySelector('section[aria-labelledby="mandate-history"]')?.innerText.includes('Merchant quote review')`, 'Reload persistence of approved pass');
+    console.log('[3/14] Connections 0-connected -> Overlay (plain MCP tools) -> Configure (4 tabs + ?ws=) -> Simulate -> Approve -> mpt_ HTTP 402 Pay -> 5s Poll + Reload -> PASS');
 
-    // 4. Mandates: New Mandate dialog + 5s poll input-preservation check + toastCreated
-    await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('New mandate')).click()`);
-    await cdp.waitFor(`document.querySelector('dialog[open]')`, 'New mandate dialog');
+    // 4. Toss-Style 4-Step Mandate Wizard:
+    // Send real MCP initialize to /mcp?ws=... (no X-Mapae-Simulated-Request) so OpenAI dots becomes Connected!
+    const currentWsId = await cdp.eval(`document.querySelector('main[data-workspace-id]').getAttribute('data-workspace-id')`);
+    assert.ok(currentWsId && currentWsId !== 'default', `Expected isolated workspaceId on <main>, got: ${currentWsId}`);
+    await mcpInitialize('OpenAI dots', currentWsId);
+
+    // Verify both Claude Duet (from live mpt_ pay) and OpenAI dots (from real MCP initialize) appear as connected-assistant-card on /app/connections
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Assistants')).click()`);
+    await cdp.waitFor(`(() => {
+      if (location.pathname !== '/app/connections') return false;
+      const cards = Array.from(document.querySelectorAll('[data-testid="connected-assistant-card"]')).map(el => el.innerText);
+      return cards.some(t => t.includes('Claude Duet')) && cards.some(t => t.includes('OpenAI dots'));
+    })()`, 'Connected assistant cards rendered for Claude Duet & OpenAI dots');
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Payment Passes')).click()`);
+    await cdp.waitFor(`location.pathname === '/app/mandates'`, 'Return to Payment Passes for wizard');
+
+    // Verify 4-step Toss-style wizard: Step 1 -> Step 2 (input preserved across 4s poll) -> Step 3 (Vault preset) -> Step 4 submit
+    await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('New pass')).click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="new-mandate-dialog"][open] [data-testid="wizard-assistant-conn-openai-dots"]')`, 'Wizard Step 1 shows connected OpenAI dots');
+    await cdp.eval(`document.querySelector('[data-testid="wizard-assistant-conn-openai-dots"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="new-mandate-dialog"] input[maxlength="120"]')`, 'Wizard auto-advanced to Step 2');
     await cdp.eval(`(() => {
-      const dlg = document.querySelector('dialog[open]');
-      const missionInput = dlg.querySelector('input[maxlength="120"]');
-      const capInput = dlg.querySelector('input[type="number"]');
-      const setNative = (el, val) => {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        setter.call(el, val);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      };
-      setNative(missionInput, 'Browser E2E Audit Pass');
-      setNative(capInput, '45');
+      const missionInput = document.querySelector('[data-testid="new-mandate-dialog"] input[maxlength="120"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(missionInput, 'Browser E2E Audit Pass');
+      missionInput.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(4500);
-    const inputPreserved = await cdp.eval(`document.querySelector('dialog[open] input[maxlength="120"]').value === 'Browser E2E Audit Pass'`);
-    assert.equal(inputPreserved, true, 'Polling clobbered open New mandate form input!');
-    await cdp.eval(`document.querySelector('dialog[open] button[type="submit"]').click()`);
-    await cdp.waitFor(`document.querySelector('section[aria-labelledby="approval-queue"]')?.innerText.includes('Browser E2E Audit Pass')`, 'New mandate created');
-    await cdp.waitFor(`document.querySelector('[role="status"]')?.innerText.includes('Mandate created')`, 'Mandate created toast');
-    console.log('[4/14] New Mandate Dialog (input preserved across 4s poll) + Toast -> PASS');
+    const inputPreserved = await cdp.eval(`document.querySelector('[data-testid="new-mandate-dialog"] input[maxlength="120"]').value === 'Browser E2E Audit Pass'`);
+    assert.equal(inputPreserved, true, 'Polling clobbered open Toss wizard Step 2 mission input!');
+    await cdp.eval(`document.querySelector('[data-testid="new-mandate-dialog"] [data-testid="wizard-next"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="new-mandate-dialog"] [data-testid="wizard-cap-50"]')`, 'Wizard Step 3 Vault cap presets');
+    await sleep(220);
+    await cdp.eval(`document.querySelector('[data-testid="new-mandate-dialog"] [data-testid="wizard-cap-50"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="new-mandate-dialog"] [data-testid="wizard-submit"]')`, 'Wizard auto-advanced to Step 4 Review');
+    const reviewText = await cdp.eval(`document.querySelector('[data-testid="new-mandate-dialog"]').innerText`);
+    assert.ok(reviewText.includes('OpenAI dots') && reviewText.includes('Browser E2E Audit Pass') && reviewText.includes('$50.00') && reviewText.includes('Mapae Vault'), `Step 4 review summary mismatch: ${reviewText}`);
+    await cdp.eval(`document.querySelector('[data-testid="new-mandate-dialog"] [data-testid="wizard-submit"]').click()`);
+    await cdp.waitFor(`document.querySelector('section[aria-labelledby="approval-queue"]')?.innerText.includes('Browser E2E Audit Pass')`, 'New pass created in approval queue');
+    await cdp.waitFor(`document.querySelector('[role="status"]')?.innerText.includes('Payment pass created')`, 'Payment pass created toast');
+    console.log('[4/14] Toss-Style 4-Step Wizard (real MCP connect -> connected-assistant-card -> 4s poll preservation -> Vault preset -> Submit + Toast) -> PASS');
 
-    // 5. Opt-in Sample Demo toggle -> Activity Held filter -> Drawer 7-step trace -> Approve drift real EIP-712 settlement -> Reload Persistence
-    await cdp.eval(`document.querySelector('[data-testid="toggle-sample-mode"]').click()`);
-    await cdp.waitFor(`document.querySelector('[data-testid="sample-data-pill"]')`, 'Sample demo enabled');
-    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Activity')).click()`);
-    await cdp.waitFor(`location.pathname === '/app/activity' && document.body.innerText.includes('Dedicated Trace Add-on (Burst)')`, 'Activity view');
+    // 5. Opt-in Sample API -> Activity Held filter -> Drawer 7-step trace -> Approve drift real EIP-712 settlement -> Reload Persistence
+    const sampleEnabled = await cdp.eval(`(async () => {
+      const s = await fetch('/api/v1/owner/session', { method: 'POST', credentials: 'same-origin' });
+      const { ownerSessionToken } = await s.json();
+      const r = await fetch('/api/v1/workspace/sample', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Mapae-Owner-Session': ownerSessionToken },
+        body: JSON.stringify({ enabled: true }),
+      });
+      return r.ok;
+    })()`);
+    assert.equal(sampleEnabled, true, 'POST /api/v1/workspace/sample failed');
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app/activity` });
+    await cdp.waitFor(`location.pathname === '/app/activity' && document.body.innerText.includes('Dedicated Trace Add-on (Burst)')`, 'Activity view with opt-in sample data');
 
     await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.innerText.trim() === 'Held').click()`);
     await sleep(150);
@@ -408,26 +554,40 @@ async function run() {
 
     await cdp.send('Page.reload');
     await cdp.waitFor(`document.body.innerText.includes('Dedicated Trace Add-on (Burst)') && !document.body.innerText.includes('Held · Drift')`, 'Reload persistence of drift settlement');
-    console.log('[5/14] Activity Held Filter + 7-Step Drawer + Real EIP-712 Drift Settlement + Reload -> PASS');
+    console.log('[5/14] Opt-in Sample API -> Activity Held Filter + 7-Step Drawer + Real EIP-712 Drift Settlement + Reload -> PASS');
 
-    // 6. Wallets & Rails: Connect + Top-up ($2,150 -> $2,300) + Rail Standby Toggle + Reload Persistence
-    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Wallets')).click()`);
-    await cdp.waitFor(`location.pathname === '/app/wallets' && document.body.innerText.includes('Base Settlement Pool')`, 'Wallets view');
+    // 6. Vault & Passes: Connect Reserve Vault (w-base-reserve) + Deposit to Vault ($2,150 -> $2,300) + Verify NO Settlement Matrix / Safe 2/3 / EOA + Reload Persistence
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Vault & Passes')).click()`);
+    await cdp.waitFor(`location.pathname === '/app/wallets' && document.querySelector('[data-wallet-id="w-base-reserve"]')?.innerText.includes('Reserve Vault')`, 'Vault & Passes view');
+
+    const vaultAudit = await cdp.eval(`(() => {
+      const txt = document.body.innerText;
+      return {
+        hasSettlementMatrix: txt.includes('Settlement Matrix'),
+        hasTreasurySafe: txt.includes('Treasury Safe 2/3'),
+        hasOperationsEoa: txt.includes('Operations EOA'),
+        railSwitches: document.querySelectorAll('button[role="switch"]').length,
+      };
+    })()`);
+    assert.equal(vaultAudit.hasSettlementMatrix, false, 'Settlement Matrix must NOT exist on Vault & Passes page');
+    assert.equal(vaultAudit.hasTreasurySafe, false, 'Treasury Safe 2/3 must NOT appear in everyday Vault view');
+    assert.equal(vaultAudit.hasOperationsEoa, false, 'Operations EOA must NOT appear in everyday Vault view');
+    assert.equal(vaultAudit.railSwitches, 0, 'Rail toggle switches must NOT exist on everyday Vault page');
 
     await cdp.eval(`(() => {
-      const row = Array.from(document.querySelectorAll('section[aria-labelledby="connected-wallets"] li')).find(li => li.innerText.includes('Base Settlement Pool'));
+      const row = document.querySelector('[data-wallet-id="w-base-reserve"]');
       Array.from(row.querySelectorAll('button')).find(b => b.innerText.includes('Connect')).click();
     })()`);
     await cdp.waitFor(`(() => {
-      const row = Array.from(document.querySelectorAll('section[aria-labelledby="connected-wallets"] li')).find(li => li.innerText.includes('Base Settlement Pool'));
-      return row && (row.innerText.includes('Adjust Sandbox Limit') || row.innerText.includes('Top up'));
-    })()`, 'Base wallet connected');
+      const row = document.querySelector('[data-wallet-id="w-base-reserve"]');
+      return row && row.innerText.includes('Deposit to Vault');
+    })()`, 'Reserve Vault connected');
 
     await cdp.eval(`(() => {
-      const row = Array.from(document.querySelectorAll('section[aria-labelledby="connected-wallets"] li')).find(li => li.innerText.includes('Base Settlement Pool'));
-      Array.from(row.querySelectorAll('button')).find(b => b.innerText.includes('Adjust Sandbox Limit') || b.innerText.includes('Top up')).click();
+      const row = document.querySelector('[data-wallet-id="w-base-reserve"]');
+      Array.from(row.querySelectorAll('button')).find(b => b.innerText.includes('Deposit to Vault')).click();
     })()`);
-    await cdp.waitFor(`document.querySelector('dialog[open] input[type="number"]')`, 'Adjust sandbox limit dialog');
+    await cdp.waitFor(`document.querySelector('dialog[open] input[type="number"]')`, 'Deposit to Vault dialog');
     await cdp.eval(`(() => {
       const inp = document.querySelector('dialog[open] input[type="number"]');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -436,18 +596,15 @@ async function run() {
     })()`);
     await sleep(120);
     await cdp.eval(`document.querySelector('dialog[open] button[type="submit"]').click()`);
-    await cdp.waitFor(`document.body.innerText.includes('$2,300.00')`, 'Wallet topped up to $2,300.00');
-
-    await cdp.eval(`Array.from(document.querySelectorAll('button[role="switch"]')).find(b => (b.getAttribute('aria-label') || '').includes('Chainlink CCIP')).click()`);
-    await cdp.waitFor(`Array.from(document.querySelectorAll('button[role="switch"]')).find(b => (b.getAttribute('aria-label') || '').includes('Chainlink CCIP')).getAttribute('aria-checked') === 'false'`, 'Rail toggled Standby');
+    await cdp.waitFor(`document.body.innerText.includes('$2,300.00')`, 'Reserve Vault deposited to $2,300.00');
 
     await cdp.send('Page.reload');
-    await cdp.waitFor(`document.body.innerText.includes('$2,300.00')`, 'Reload persistence of wallet balance');
-    const railStillStandby = await cdp.eval(`Array.from(document.querySelectorAll('button[role="switch"]')).find(b => (b.getAttribute('aria-label') || '').includes('Chainlink CCIP')).getAttribute('aria-checked') === 'false'`);
-    assert.equal(railStillStandby, true, 'Standby rail did not persist');
-    console.log('[6/14] Wallets Connect + Top-Up ($2,300) + Rail Toggle + Hard Reload Persistence -> PASS');
+    await cdp.waitFor(`document.body.innerText.includes('$2,300.00')`, 'Reload persistence of Reserve Vault balance');
+    const postReloadMatrix = await cdp.eval(`document.body.innerText.includes('Settlement Matrix')`);
+    assert.equal(postReloadMatrix, false, 'Settlement Matrix must remain absent after reload');
+    console.log('[6/14] Vault & Passes Connect (w-base-reserve) + Deposit to Vault ($2,300) + No Settlement Matrix + Reload -> PASS');
 
-    // 7. Second independent browser profile isolation proof (Visitor B gets own workspace; never sees Visitor A's $2,300 wallet or Standby CCIP!)
+    // 7. Second independent browser profile isolation proof (Visitor B gets own workspace; never sees Visitor A's $2,300 Reserve Vault!)
     const userDataDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'mapae-e2e-chrome-b-'));
     const portB = port + 7;
     const chromeB = spawn(
@@ -480,22 +637,25 @@ async function run() {
       await cdpB.send('Page.enable');
       await cdpB.send('Runtime.enable');
       await cdpB.send('Page.navigate', { url: `${BASE_URL}/app/wallets` });
-      await cdpB.waitFor(`document.body.innerText.includes('Base Settlement Pool')`, 'Visitor B wallets load');
-      await sleep(600);
+      await cdpB.waitFor(`document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Visitor B Guide auto-opened');
+      await closeGuideIfOpen(cdpB);
+      await cdpB.waitFor(`document.querySelector('[data-wallet-id="w-base-reserve"]')?.innerText.includes('Reserve Vault')`, 'Visitor B Vault view load');
+      await sleep(500);
       const visitorBIsolated = await cdpB.eval(`(() => {
         const text = document.body.innerText;
-        const ccipSwitch = Array.from(document.querySelectorAll('button[role="switch"]')).find(b => (b.getAttribute('aria-label') || '').includes('Chainlink CCIP'));
         return {
           hasOriginal2150: text.includes('$2,150.00'),
           hasLeaked2300: text.includes('$2,300.00'),
-          ccipActive: ccipSwitch?.getAttribute('aria-checked') === 'true',
+          hasSettlementMatrix: text.includes('Settlement Matrix'),
+          hasTreasurySafe: text.includes('Treasury Safe 2/3'),
         };
       })()`);
-      assert.equal(visitorBIsolated.hasOriginal2150, true, 'Visitor B missing pristine $2,150.00 wallet');
+      assert.equal(visitorBIsolated.hasOriginal2150, true, 'Visitor B missing pristine $2,150.00 Reserve Vault');
       assert.equal(visitorBIsolated.hasLeaked2300, false, 'Visitor A $2,300.00 mutation leaked into Visitor B!');
-      assert.equal(visitorBIsolated.ccipActive, true, 'Visitor A Standby rail leaked into Visitor B!');
+      assert.equal(visitorBIsolated.hasSettlementMatrix, false, 'Visitor B must NOT show Settlement Matrix');
+      assert.equal(visitorBIsolated.hasTreasurySafe, false, 'Visitor B must NOT show Treasury Safe 2/3');
       cdpB.close();
-      console.log('[7/14] Multi-Browser Visitor Isolation (Visitor B pristine $2,150 & Active CCIP) -> PASS');
+      console.log('[7/14] Multi-Browser Visitor Isolation (Visitor B pristine $2,150 Reserve Vault, Guide handled) -> PASS');
     } finally {
       chromeB.kill('SIGTERM');
       await sleep(300);
@@ -504,9 +664,9 @@ async function run() {
       } catch {}
     }
 
-    // 8. Mandates mp_94a1 2-Step CCIP Revoke Cascade to Manus Cue (mp_94a2)
-    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Mandates')).click()`);
-    await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('mp_94a1')`, 'Mandates view');
+    // 8. Payment Passes mp_94a1 2-Step CCIP Revoke Cascade to Manus Cue (mp_94a2)
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Payment Passes')).click()`);
+    await cdp.waitFor(`location.pathname === '/app/mandates' && document.body.innerText.includes('mp_94a1')`, 'Payment Passes view');
 
     await cdp.eval(`(() => {
       const row = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a1'));
@@ -521,29 +681,38 @@ async function run() {
       const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
       return childRow && childRow.innerText.includes('Revoked');
     })()`, 'CCIP Revoke cascaded to mp_94a2');
-    // Expand mp_94a2 row to verify CCIP details moved cleanly into progressive disclosure panel
+    // Expand mp_94a2 row + Technical details disclosure to verify CCIP status
     await cdp.eval(`(() => {
       const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
       childRow.querySelector('button[aria-expanded]').click();
     })()`);
     await cdp.waitFor(`(() => {
       const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
-      return childRow && (childRow.innerText.includes('Sepolia · Simulated (Sandbox)') || childRow.innerText.includes('Sepolia · Mirrored'));
-    })()`, 'Expanded mp_94a2 shows CCIP status');
-    console.log('[8/14] Mandates mp_94a1 2-Step CCIP Revoke -> Cascaded to Manus Cue (mp_94a2) -> PASS');
+      return Boolean(childRow && childRow.querySelector('details summary'));
+    })()`, 'mp_94a2 expanded with Technical details disclosure');
+    await cdp.eval(`(() => {
+      const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
+      childRow.querySelector('details summary').click();
+    })()`);
+    await cdp.waitFor(`(() => {
+      const childRow = Array.from(document.querySelectorAll('section[aria-labelledby="mandate-history"] li')).find(li => li.innerText.includes('mp_94a2'));
+      return childRow && (childRow.innerText.includes('Sepolia · Simulated') || childRow.innerText.includes('Sepolia · Mirrored'));
+    })()`, 'Expanded mp_94a2 Technical details shows CCIP status');
+    console.log('[8/14] Payment Passes mp_94a1 2-Step CCIP Revoke -> Cascaded to Manus Cue (mp_94a2) -> PASS');
 
-    // 9. Cmd+K Keyboard Execution (type 'humid' + Enter -> Live Mission) + 2-Step Reset Confirmation
+    // 9. Cmd+K Keyboard Execution (open-guide) + 2-Step Clean Reset Confirmation
     await cdp.eval(`document.querySelector('aside button[title="⌘K"]').click()`);
     await cdp.waitFor(`document.querySelector('dialog[open] input[type="search"]')`, 'Cmd+K open');
     await cdp.eval(`(() => {
       const inp = document.querySelector('dialog[open] input[type="search"]');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(inp, 'humid');
+      setter.call(inp, 'guide');
       inp.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(150);
     await cdp.eval(`document.querySelector('dialog[open] input[type="search"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
-    await cdp.waitFor(`location.pathname === '/app/activity' && document.body.innerText.includes('Top 20 humidifier review lookup API')`, 'Cmd+K Enter executed live humidifier mission');
+    await cdp.waitFor(`document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Cmd+K Enter opened Console Guide');
+    await closeGuideIfOpen(cdp);
 
     // 2-Step Reset via Cmd+K (first click asks to confirm; second click restores cleanly!)
     await cdp.eval(`document.querySelector('aside button[title="⌘K"]').click()`);
@@ -551,36 +720,52 @@ async function run() {
     await cdp.eval(`Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.innerText.includes('Reset workspace state')).click()`);
     await cdp.waitFor(`document.querySelector('dialog[open]')?.innerText.includes('Confirm reset')`, 'Reset 2-step confirmation prompt');
     await cdp.eval(`Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.innerText.includes('Confirm reset')).click()`);
-    await cdp.waitFor(`document.body.innerText.includes('No payment activity recorded yet')`, 'Workspace reset restored clean empty state');
-    console.log('[9/14] Cmd+K Keyboard Enter (Live Mission) + 2-Step Clean Reset Confirmation -> PASS');
+    await cdp.waitFor(`document.querySelector('[role="status"]')?.innerText.includes('Workspace state restored')`, 'Workspace reset toast');
+    await cdp.eval(`Array.from(document.querySelectorAll('aside nav button')).find(b => b.innerText.includes('Activity')).click()`);
+    await cdp.waitFor(`location.pathname === '/app/activity' && document.body.innerText.includes('No payment activity recorded yet')`, 'Workspace reset restored clean empty Activity state');
+    console.log('[9/14] Cmd+K Keyboard Enter (Open Guide) + 2-Step Clean Reset Confirmation -> PASS');
 
-    // 10. (a) Sandbox honesty sweep: no fake on-chain claims anywhere in the Sandbox Console
+    // 10. (a) Everyday Console honesty sweep across all 5 views (no Sandbox badge/strip, no HSK anchored, no Safe 2/3 / EOA, no Settlement Matrix, no raw mapae_request() signatures)
     for (const view of ['/app', '/app/activity', '/app/mandates', '/app/wallets', '/app/connections']) {
       await cdp.send('Page.navigate', { url: `${BASE_URL}${view}` });
-      await cdp.waitFor(`location.pathname === '${view}' && document.querySelector('[data-testid="sandbox-proof-strip"]')`, `Console ${view} for honesty sweep`);
+      await cdp.waitFor(`location.pathname === '${view}' && document.querySelector('main[data-workspace-id]')`, `Console ${view} for honesty sweep`);
       await sleep(400);
-      const dishonest = await cdp.eval(`(() => {
+      const sweep = await cdp.eval(`(() => {
         const text = document.body.innerText;
-        return (text.match(/HSK anchored|swept_to_owner|revoked_swept/gi) || []);
+        const headerText = document.querySelector('header')?.innerText || '';
+        const matches = text.match(/HSK anchored|swept_to_owner|revoked_swept|Treasury Safe 2\\/3|Operations EOA|Settlement Matrix|mapae_request\\(/gi) || [];
+        return {
+          hasProofStrip: Boolean(document.querySelector('[data-testid="sandbox-proof-strip"]')),
+          hasGuidedWorkflow: Boolean(document.querySelector('[data-testid="guided-workflow"]')),
+          hasHeaderSandbox: /\\bSandbox\\b/i.test(headerText),
+          matches,
+        };
       })()`);
-      assert.equal(dishonest.length, 0, `Sandbox Console ${view} shows dishonest on-chain text: ${dishonest.join(', ')}`);
+      assert.equal(sweep.hasProofStrip, false, `${view} must NOT render sandbox-proof-strip`);
+      assert.equal(sweep.hasGuidedWorkflow, false, `${view} must NOT render guided-workflow`);
+      assert.equal(sweep.hasHeaderSandbox, false, `${view} header must NOT show Sandbox badge`);
+      assert.equal(sweep.matches.length, 0, `Console ${view} shows legacy/dishonest text: ${sweep.matches.join(', ')}`);
     }
-    console.log('[10a] Sandbox Console honesty sweep (0 "HSK anchored" / "swept_to_owner" across 5 views) -> PASS');
+    console.log('[10a] Console honesty sweep (0 Sandbox chrome / HSK anchored / Safe 2/3 / EOA / Settlement Matrix / raw signatures across 5 views) -> PASS');
 
-    // 10. (b) Live Verified Proof Inspector modal (DC-0 v2 correlated proof) opens & closes cleanly
+    // 10. (b) Guide Tab 2: Architecture (ERC-3009, x402, Mandate) + Embedded LiveProofContent (DC-0 v2)
     await cdp.send('Page.navigate', { url: `${BASE_URL}/app` });
-    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="sandbox-proof-strip"]')`, 'Sandbox strip in Console');
-    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="sandbox-proof-strip"] button')).find(b => b.innerText.includes('Inspect Live Verified Proof')).click()`);
+    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('[data-testid="open-guide-button"]')`, 'Console Overview for Guide Tab 2');
+    await cdp.eval(`document.querySelector('[data-testid="open-guide-button"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Guide opened for Tab 2');
+    await cdp.eval(`document.querySelector('[data-testid="guide-tab-architecture"]').click()`);
     await cdp.waitFor(`(() => {
-      const d = document.querySelector('dialog[open][data-testid="live-proof-dialog"]');
-      if (!d) return false;
+      const d = document.querySelector('[data-testid="console-guide-dialog"][open]');
+      const proof = d?.querySelector('[data-testid="live-proof-content"]');
+      if (!d || !proof) return false;
       const txt = d.innerText;
-      return txt.includes('0x149fe66c') && txt.includes('8e8aebdb-4d66') && txt.includes('OrderAlreadyConsumed')
+      return txt.includes('ERC-3009') && txt.includes('x402') && txt.includes('Payment Mandate')
+        && txt.includes('0x149fe66c') && txt.includes('8e8aebdb-4d66') && txt.includes('OrderAlreadyConsumed')
         && txt.includes('ParentChainInactive') && txt.includes('100,041') && txt.includes('Z3I63VAI')
         && txt.includes('node scripts/verify-proofs.mjs');
-    })()`, 'Live proof dialog DC-0 v2 content');
+    })()`, 'Guide Tab 2 Architecture + DC-0 v2 LiveProofContent');
     const proofAudit = await cdp.eval(`(() => {
-      const d = document.querySelector('dialog[open][data-testid="live-proof-dialog"]');
+      const d = document.querySelector('[data-testid="console-guide-dialog"][open]');
       return {
         mandateId: d.querySelector('[data-proof-mandate-id]')?.getAttribute('data-proof-mandate-id'),
         flowId: d.querySelector('[data-proof-flow-id]')?.getAttribute('data-proof-flow-id'),
@@ -603,9 +788,8 @@ async function run() {
     assert.ok(proofAudit.links.some((h) => h.includes('/tx/0x8a8b56933b7060c0')), 'Missing Sepolia MapaeMirror wiring tx link');
     assert.ok(proofAudit.links.some((h) => h.includes('merchant-qa.hashkeymerchant.com/api/v1/payment/flow/8e8aebdb')), 'Missing HSP QA flow link');
     const proofShot = await cdp.shot('live-proof-inspector');
-    await cdp.eval(`document.querySelector('dialog[open][data-testid="live-proof-dialog"] button[aria-label="Close"]').click()`);
-    await cdp.waitFor(`!document.querySelector('dialog[open]')`, 'Live proof dialog closed');
-    console.log(`[10/14] Live Verified Proof Inspector DC-0 v2 (mandateId 0x149fe66c, flowId 8e8aebdb, 6 reverts, attribution honest -> ${proofShot}) -> PASS`);
+    await closeGuideIfOpen(cdp);
+    console.log(`[10/14] Guide Tab 2 Architecture (ERC-3009/x402/Mandate) + DC-0 v2 LiveProofContent (0x149fe66c, 8e8aebdb, 6 reverts -> ${proofShot}) -> PASS`);
 
     // 11. (b) Cross-browser CIBA: agent mapae_request -> owner 1-tap approve in Chrome -> agent poll/quote/pay/idempotent retry/close
     const cibaReq = await mcp('mapae_request', { assistantName: 'Claude Duet', task: 'Browser E2E CIBA scoped pass', capUsd: 150 });
@@ -700,26 +884,37 @@ async function run() {
       }
       assert.equal(postCloseRejected, true, 'Post-close mapae_pay was not rejected');
 
-      // The pass lives in Context D's (sandbox owner) workspace under the "Pass Addresses" tab
+      // The pass lives in Context D's (sandbox owner) workspace under the "Pass Addresses" tab (close auto-opened Guide first)
       await pageD.send('Page.navigate', { url: `${BASE_URL}/app/wallets` });
-      await pageD.waitFor(`Array.from(document.querySelectorAll('[role="tab"]')).some(b => b.innerText.includes('Pass Addresses'))`, 'Wallets Pass Addresses tab');
+      await pageD.waitFor(`document.querySelector('[data-testid="console-guide-dialog"][open]')`, 'Context D Guide auto-opened on /app/wallets');
+      await closeGuideIfOpen(pageD);
+      await pageD.waitFor(`Array.from(document.querySelectorAll('[role="tab"]')).some(b => b.innerText.includes('Pass Addresses'))`, 'Vault Pass Addresses tab');
       await pageD.eval(`Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.innerText.includes('Pass Addresses')).click()`);
       await pageD.waitFor(`(() => {
         const sec = document.querySelector('[data-testid="scoped-passes"]');
         if (!sec) return false;
         const row = Array.from(sec.querySelectorAll('li')).find(li => li.querySelector('[data-pass-address="${cibaReq.disposablePassAddress}"]'));
         return row && row.innerText.includes('Authority sealed');
-      })()`, 'Closed pass shows authority sealed in Wallets', 20_000);
+      })()`, 'Closed pass shows authority sealed in Vault & Passes', 20_000);
       assertNoErrors(pageD, 'Context D (CIBA)');
-      console.log(`[11/14] CIBA: mapae_request -> fresh browser unauthenticated (Approve locked, Sandbox badge, unverified requester, scope root) -> explicit Sandbox owner session -> approve (1440 ${approveDesktopShot} + 390 ${approveMobileShot}) -> poll mpt_ -> pay -> idempotent replay -> close -> post-close rejected -> PASS`);
+      console.log(`[11/14] CIBA: mapae_request -> fresh browser unauthenticated (Approve locked, Sandbox badge, unverified requester, scope root) -> pair -> approve (1440 ${approveDesktopShot} + 390 ${approveMobileShot}) -> poll mpt_ -> pay -> idempotent replay -> close -> post-close rejected -> PASS`);
     } finally {
       await ctxD.dispose();
     }
 
-    // 12. (c) Cross-device pairing: Context A generates QR -> brand-new Context B claims -> same workspaceId; re-claim 410
+    // 12. (c) Cross-device pairing: verify [data-workspace-id] on <main> in /app & /app/connections; open +Connect overlay -> Device Sync tab -> generate QR -> Context B claims -> same workspaceId; re-claim 410
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app` });
+    await cdp.waitFor(`location.pathname === '/app' && document.querySelector('main[data-workspace-id]')`, 'Overview <main data-workspace-id>');
+    const workspaceOverview = await cdp.eval(`document.querySelector('main[data-workspace-id]').getAttribute('data-workspace-id')`);
     await cdp.send('Page.navigate', { url: `${BASE_URL}/app/connections` });
-    await cdp.waitFor(`document.querySelector('[data-testid="cross-device-sync"]') && document.querySelector('[data-workspace-id]')`, 'Connections sync card + workspace id');
-    const workspaceA = await cdp.eval(`document.querySelector('[data-workspace-id]').getAttribute('data-workspace-id')`);
+    await cdp.waitFor(`location.pathname === '/app/connections' && document.querySelector('main[data-workspace-id]') && document.querySelector('[data-testid="open-connect-overlay"]')`, 'Connections <main data-workspace-id> + Connect card');
+    const workspaceA = await cdp.eval(`document.querySelector('main[data-workspace-id]').getAttribute('data-workspace-id')`);
+    assert.equal(workspaceA, workspaceOverview, 'Workspace ID mismatch between /app and /app/connections');
+
+    await cdp.eval(`document.querySelector('[data-testid="open-connect-overlay"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="connect-assistant-dialog"][open]')`, 'Connect overlay for Device Sync');
+    await cdp.eval(`document.querySelector('#connect-overlay-tab-sync').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="cross-device-sync"]')`, 'Device Sync tab panel');
     await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="cross-device-sync"] button')).find(b => b.innerText.includes('Generate Mobile Pair QR')).click()`);
     await cdp.waitFor(`document.querySelector('[data-pair-url]') && document.querySelector('[data-testid="pair-qr-panel"] img')?.getAttribute('src')?.startsWith('data:image/png')`, 'Pair QR rendered');
     const pairUrl = await cdp.eval(`document.querySelector('[data-pair-url]').getAttribute('data-pair-url')`);
@@ -732,7 +927,8 @@ async function run() {
       await ctxB.page.send('Page.navigate', { url: `${BASE_URL}${pairPath}` });
       await ctxB.page.waitFor(`document.querySelector('[data-testid="pair-confirm-switch"]') && document.querySelector('[data-testid="confirm-pair-switch"]')`, 'Unauthenticated browser sees explicit pair confirmation (Login-CSRF guard)');
       await ctxB.page.eval(`document.querySelector('[data-testid="confirm-pair-switch"]').click()`);
-      await ctxB.page.waitFor(`location.pathname === '/app' && document.querySelector('[data-workspace-id]')?.getAttribute('data-workspace-id') === ${JSON.stringify(workspaceA)}`, 'Context B paired into workspace A', 25_000);
+      await ctxB.page.waitFor(`location.pathname === '/app' && document.querySelector('main[data-workspace-id]')?.getAttribute('data-workspace-id') === ${JSON.stringify(workspaceA)}`, 'Context B paired into workspace A', 25_000);
+      await closeGuideIfOpen(ctxB.page);
       assertNoErrors(ctxB.page, 'Context B');
     } finally {
       await ctxB.dispose();
@@ -743,15 +939,16 @@ async function run() {
       body: JSON.stringify({ code: pairCode }),
     });
     assert.equal(reclaim.status, 410, `Re-claiming a used pairing code must be 410, got ${reclaim.status}`);
-    console.log(`[12/14] Cross-Device Pairing: A QR -> clean Context B lands on /app with same workspace (${workspaceA}) + re-claim 410 -> PASS`);
+    console.log(`[12/14] Cross-Device Pairing: Connect Overlay Device Sync QR -> clean Context B lands on /app with same workspace (${workspaceA}) + re-claim 410 -> PASS`);
 
     // 12b. Login-CSRF guard: an already signed-in browser never auto-claims a pairing link
     const ctxE = await openIsolatedContext(port, 'E');
     try {
       const pageE = ctxE.page;
       await pageE.send('Page.navigate', { url: `${BASE_URL}/app` });
-      await pageE.waitFor(`document.querySelector('[data-workspace-id]')`, 'Context E own workspace');
-      const workspaceE = await pageE.eval(`document.querySelector('[data-workspace-id]').getAttribute('data-workspace-id')`);
+      await pageE.waitFor(`document.querySelector('main[data-workspace-id]')`, 'Context E own workspace');
+      await closeGuideIfOpen(pageE);
+      const workspaceE = await pageE.eval(`document.querySelector('main[data-workspace-id]').getAttribute('data-workspace-id')`);
       const foreignCode = await cdp.eval(`(async () => {
         const r = await fetch('/api/v1/pair/create', { method: 'POST', credentials: 'same-origin' });
         return (await r.json()).code;
@@ -824,7 +1021,37 @@ async function run() {
       await ctxC.dispose();
     }
 
-    // 14. Mobile 400px PWA + Service Worker + Zero Console/Page Errors
+    // 14. Mobile 390px & 400px Parity (Connections horizontal snap + overlay, Overview, Payment Passes) + PWA SW + Zero Console/Page Errors
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app/connections` });
+    await closeGuideIfOpen(cdp);
+    await cdp.waitFor(`document.querySelector('[data-testid="open-connect-overlay"]')`, 'Mobile 390px Connections load');
+    await sleep(400);
+    const connMobileAudit = await cdp.eval(`(() => ({
+      overflow: document.documentElement.scrollWidth > 390,
+      scrollWidth: document.documentElement.scrollWidth,
+      mobileGuideBtnVisible: (document.querySelector('[data-testid="open-guide-button-mobile"]')?.getBoundingClientRect().width || 0) > 0,
+    }))()`);
+    assert.equal(connMobileAudit.overflow, false, `Mobile 390px Connections overflow: ${connMobileAudit.scrollWidth}`);
+    assert.equal(connMobileAudit.mobileGuideBtnVisible, true, 'Mobile Guide header pill must be visible at 390px');
+    await cdp.eval(`document.querySelector('[data-testid="open-connect-overlay"]').click()`);
+    await cdp.waitFor(`document.querySelector('[data-testid="connect-assistant-dialog"][open]')`, 'Mobile 390px Connect overlay');
+    const overlayOverflow = await cdp.eval(`document.documentElement.scrollWidth > 390`);
+    assert.equal(overlayOverflow, false, 'Mobile 390px Connect overlay caused horizontal overflow');
+    await cdp.eval(`document.querySelector('[data-testid="connect-assistant-dialog"] button[aria-label="Close"]').click()`);
+
+    await cdp.send('Page.navigate', { url: `${BASE_URL}/app` });
+    await closeGuideIfOpen(cdp);
+    await cdp.waitFor(`document.querySelector('[data-testid="kpi-value"]')`, 'Mobile 390px Overview');
+    await sleep(300);
+    const overviewOverflow = await cdp.eval(`document.documentElement.scrollWidth > 390`);
+    assert.equal(overviewOverflow, false, 'Mobile 390px Overview caused horizontal overflow');
+
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 400,
       height: 844,
@@ -832,7 +1059,8 @@ async function run() {
       mobile: true,
     });
     await cdp.send('Page.navigate', { url: `${BASE_URL}/app/mandates` });
-    await cdp.waitFor(`document.body.innerText.includes('Active & Historical Mandates')`, 'Mobile Mandates load');
+    await closeGuideIfOpen(cdp);
+    await cdp.waitFor(`document.body.innerText.includes('Active & Historical Passes')`, 'Mobile 400px Payment Passes load');
     await sleep(600);
     const mobileAudit = await cdp.eval(`(async () => {
       const regs = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistrations() : [];
@@ -843,11 +1071,11 @@ async function run() {
         swScripts: regs.map(r => r.active?.scriptURL || r.installing?.scriptURL || r.waiting?.scriptURL || ''),
       };
     })()`);
-    assert.equal(mobileAudit.overflow, false, `Mobile overflow detected: ${mobileAudit.scrollWidth}`);
-    assert.ok(mobileAudit.swCount >= 1, 'Expected Service Worker (/sw.js) registered on HTTPS');
+    assert.equal(mobileAudit.overflow, false, `Mobile 400px Payment Passes overflow detected: ${mobileAudit.scrollWidth}`);
+    assert.ok(mobileAudit.swCount >= 1, 'Expected Service Worker (/sw.js) registered');
     assert.equal(cdp.pageErrors.length, 0, `Uncaught page errors: ${cdp.pageErrors.join('; ')}`);
     assert.equal(cdp.consoleErrors.length, 0, `Console errors: ${cdp.consoleErrors.join('; ')}`);
-    console.log(`[14/14] Mobile 400px PWA (overflow=false, sw=${mobileAudit.swScripts[0]}) + 0 console/page errors -> PASS\n`);
+    console.log(`[14/14] Mobile 390px/400px Parity (Connections/Overview/Payment Passes overflow=false, sw=${mobileAudit.swScripts[0]}) + 0 console/page errors -> PASS\n`);
 
     cdp.close();
   } finally {

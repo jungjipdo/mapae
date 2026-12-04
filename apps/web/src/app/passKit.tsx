@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Check, Copy, Moon, Sun } from 'lucide-react';
-import type { MandateItem } from '../domain/types';
+import type { MandateItem, WorkspaceSnapshot } from '../domain/types';
 import { LocaleToggle, useI18n } from '../i18n';
 import { BrandMark, StatusChip } from '../ui';
 
@@ -64,24 +64,116 @@ export function passSealState(m: MandateItem): PassSealState {
   return 'active';
 }
 
+export function presentVaultLabel(label: string, locale: 'en' | 'ko'): string {
+  const normalized = label.trim().toLowerCase();
+  if (
+    normalized === 'mapae vault' ||
+    normalized === 'sandbox policy pool' ||
+    normalized === 'treasury safe 2/3'
+  ) {
+    return locale === 'ko' ? 'Mapae 볼트' : 'Mapae Vault';
+  }
+  if (normalized === 'reserve vault' || normalized === 'base settlement pool') {
+    return locale === 'ko' ? '예비 볼트' : 'Reserve Vault';
+  }
+  if (normalized === 'agent session vault' || normalized === 'operations eoa') {
+    return locale === 'ko' ? '세션 볼트' : 'Session Vault';
+  }
+  return label;
+}
+
+export function presentPaymentChannel(rail: string, locale: 'en' | 'ko'): string {
+  const normalized = rail.trim().toLowerCase();
+  if (normalized === 'eip-3009 gasless') {
+    return locale === 'ko' ? '즉시 정산' : 'Instant pay';
+  }
+  if (normalized === 'http 402') {
+    return locale === 'ko' ? '자동 소액 결제' : 'Auto micropay';
+  }
+  if (normalized === 'hsp stablecoin') {
+    return locale === 'ko' ? '상점 일반 결제' : 'Merchant checkout';
+  }
+  if (normalized === 'standing mandate') {
+    return locale === 'ko' ? '정기 패스' : 'Recurring pass';
+  }
+  if (normalized === 'chainlink ccip') {
+    return locale === 'ko' ? '안전망 확인' : 'Guardrail check';
+  }
+  return rail;
+}
+
 export function PassStatusChip({ mandate }: { mandate: MandateItem }) {
   const { t } = useI18n();
   const state = passSealState(mandate);
   const map = {
-    active: { label: t.v2.passes.statusActive, tone: 'money', icon: 'active' },
-    sealed: { label: t.v2.passes.statusSealed, tone: 'neutral', icon: 'closed' },
-    revoked: { label: t.v2.passes.statusRevoked, tone: 'danger', icon: 'revoked' },
-    pending: { label: t.v2.passes.statusPending, tone: 'warn', icon: 'pending' },
-    expired: { label: t.v2.passes.statusExpired, tone: 'neutral', icon: 'closed' },
+    active: { label: t.v2.passes.statusActive, tone: 'money' },
+    sealed: { label: t.v2.passes.statusSealed, tone: 'neutral' },
+    revoked: { label: t.v2.passes.statusRevoked, tone: 'danger' },
+    pending: { label: t.v2.passes.statusPending, tone: 'warn' },
+    expired: { label: t.v2.passes.statusExpired, tone: 'neutral' },
   } as const;
   const v = map[state];
-  return <StatusChip label={v.label} tone={v.tone} icon={v.icon} />;
+  return <StatusChip label={v.label} tone={v.tone} />;
 }
 
 /** Unused cap released when a pass is closed/revoked (authority sealed; reservation released, no token transfer). */
 export function releasedCapUsd(m: MandateItem): number {
   if (typeof m.releasedAuthorityUsd === 'number' && m.releasedAuthorityUsd >= 0) return m.releasedAuthorityUsd;
   return Math.max(0, Number((m.capUsd - m.spentUsd).toFixed(2)));
+}
+
+export interface VaultSummary {
+  totalVaultBalanceUsd: number;
+  effectiveVaultBalanceUsd: number;
+  allocatedPassReserve: number;
+  availableInVault: number;
+  activePassesCount: number;
+}
+
+export function computeVaultSummary(snapshot: WorkspaceSnapshot): VaultSummary {
+  const connectedBalanceUsd = snapshot.wallets
+    .filter((w) => w.connected)
+    .reduce((sum, w) => sum + w.balanceUsd, 0);
+  const effectiveVaultBalanceUsd =
+    connectedBalanceUsd > 0
+      ? connectedBalanceUsd
+      : (snapshot.wallets.find((w) => w.id === 'w-safe-hsk')?.balanceUsd ??
+        snapshot.wallets[0]?.balanceUsd ??
+        0);
+  const allocatedPassReserve = Number(
+    snapshot.mandates
+      .filter((m) => !m.parentId && (m.status === 'active' || m.status === 'pending'))
+      .reduce((sum, m) => sum + Math.max(0, m.capUsd - m.spentUsd), 0)
+      .toFixed(2),
+  );
+  const availableInVault = Math.max(
+    0,
+    Number((effectiveVaultBalanceUsd - allocatedPassReserve).toFixed(2)),
+  );
+  const activePassesCount = snapshot.mandates.filter((m) => m.status === 'active').length;
+  return {
+    totalVaultBalanceUsd: Number(connectedBalanceUsd.toFixed(2)),
+    effectiveVaultBalanceUsd: Number(effectiveVaultBalanceUsd.toFixed(2)),
+    allocatedPassReserve,
+    availableInVault,
+    activePassesCount,
+  };
+}
+
+export function computeWalletAllocatedUsd(
+  snapshot: WorkspaceSnapshot,
+  walletId: string,
+  fallbackReservedUsd: number,
+): number {
+  const rootAllocatedForWallet = snapshot.mandates
+    .filter(
+      (m) =>
+        !m.parentId &&
+        m.walletId === walletId &&
+        (m.status === 'active' || m.status === 'pending'),
+    )
+    .reduce((sum, m) => sum + Math.max(0, m.capUsd - m.spentUsd), 0);
+  return Number(Math.max(fallbackReservedUsd, rootAllocatedForWallet).toFixed(2));
 }
 
 export function formatCountdown(ms: number): string {
