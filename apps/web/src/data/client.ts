@@ -24,6 +24,7 @@ export interface CreateMandateInput {
   mission: string;
   capUsd: number;
   categories: string[];
+  driftBps?: number;
 }
 
 export interface IssuedProxyTokenHandoff {
@@ -284,6 +285,7 @@ export class MapaeClient {
           task: input.mission,
           capUsd: input.capUsd,
           categories: input.categories,
+          ...(typeof input.driftBps === 'number' ? { driftThresholdBps: input.driftBps } : {}),
         }),
       });
       if (!res.ok) {
@@ -318,7 +320,7 @@ export class MapaeClient {
       reservedUsd: 0,
       allowedMerchants: [],
       categories: input.categories,
-      driftBps: 500,
+      driftBps: input.driftBps ?? 500,
       expiresAt: expiry.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
       createdAt: now.toISOString(),
       status: 'pending',
@@ -333,13 +335,22 @@ export class MapaeClient {
     return { ...snapshot, updatedAt: 'Updated just now', mandates: [mandate, ...snapshot.mandates] };
   }
 
-  async approveMandate(snapshot: WorkspaceSnapshot, mandateId: string, capUsd?: number): Promise<WorkspaceSnapshot> {
+  async approveMandate(
+    snapshot: WorkspaceSnapshot,
+    mandateId: string,
+    capUsd?: number,
+    anchor?: { hskIssueTxHash?: string; ownerWalletAddress?: string },
+  ): Promise<WorkspaceSnapshot> {
     if (!this.workerLive) await this.probeWorker();
     if (this.workerLive) {
+      const payload: Record<string, unknown> = {};
+      if (capUsd) payload.capUsd = capUsd;
+      if (anchor?.hskIssueTxHash) payload.hskIssueTxHash = anchor.hskIssueTxHash;
+      if (anchor?.ownerWalletAddress) payload.ownerWalletAddress = anchor.ownerWalletAddress;
       const res = await this.ownerFetch(`${API_BASE}/api/v1/mapae/${mandateId}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(capUsd ? { capUsd } : {}),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => res.statusText);
@@ -516,13 +527,20 @@ export class MapaeClient {
     snapshot: WorkspaceSnapshot,
     walletId: string,
     amountUsd: number,
+    onchainProof?: { txHash?: string; chainId?: number; asset?: string; senderAddress?: string },
   ): Promise<WorkspaceSnapshot> {
     if (!this.workerLive) await this.probeWorker();
     if (this.workerLive) {
       const res = await this.ownerFetch(`${API_BASE}/api/v1/wallets/${encodeURIComponent(walletId)}/fund`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amountUsd }),
+        body: JSON.stringify({
+          amountUsd,
+          ...(onchainProof?.txHash ? { txHash: onchainProof.txHash } : {}),
+          ...(onchainProof?.chainId ? { chainId: onchainProof.chainId } : {}),
+          ...(onchainProof?.asset ? { asset: onchainProof.asset } : {}),
+          ...(onchainProof?.senderAddress ? { senderAddress: onchainProof.senderAddress } : {}),
+        }),
       });
       if (!res.ok) throw new Error(`Wallet top-up failed (${res.status})`);
       const data = (await res.json()) as { workspace?: WorkspaceSnapshot };
@@ -689,6 +707,56 @@ export class MapaeClient {
     const blockedCount = receipts.length - autoCount - settledCount - heldCount;
     const workspace = data.workspace ?? (await this.fetchWorkspace()) ?? snapshot;
     return { workspace, autoCount, settledCount, blockedCount, heldCount };
+  }
+
+  async runAssistantOrderTest(
+    snapshot: WorkspaceSnapshot,
+    mandateId: string,
+    merchantId: string,
+    sku: string,
+  ): Promise<{
+    workspace: WorkspaceSnapshot;
+    receipt: {
+      receiptId: string;
+      orderId: string;
+      decision: string;
+      reason: string;
+      merchantName: string;
+      itemSummary: string;
+      amountUsdcMicros: string;
+      eip712Digest?: string | null;
+    };
+  }> {
+    if (!this.workerLive) await this.probeWorker();
+    if (!this.workerLive) {
+      throw new Error('Live Worker unavailable');
+    }
+    const res = await this.ownerFetch(`${API_BASE}/api/v1/mapae/${encodeURIComponent(mandateId)}/assistant-pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ merchantId, sku }),
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(errBody?.error ?? `Assistant payment test failed (${res.status})`);
+    }
+    const data = (await res.json()) as {
+      receipt: {
+        receiptId: string;
+        orderId: string;
+        decision: string;
+        reason: string;
+        merchantName: string;
+        itemSummary: string;
+        amountUsdcMicros: string;
+        eip712Digest?: string | null;
+      };
+      workspace?: WorkspaceSnapshot;
+    };
+    return {
+      workspace: data.workspace ?? (await this.fetchWorkspace()) ?? snapshot,
+      receipt: data.receipt,
+    };
   }
 
   async runLiveMission(snapshot: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {

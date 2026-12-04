@@ -394,3 +394,226 @@ export async function signWorkspaceSiweOnce(params: {
   }
   return { address, message, signature };
 }
+
+// ---------------- Multi-chain Live Balance Inspection & Real On-Chain ERC-20 Vault Deposit ----------------
+
+export interface DepositNetworkConfig {
+  chainId: 11155111 | 84532 | 177;
+  chainHex: string;
+  name: string;
+  shortName: string;
+  nativeSymbol: string;
+  rpcUrl: string;
+  explorerUrl: string;
+  usdcAddress: string | null;
+  usdcSymbol: string;
+  usdcDecimals: number;
+  vaultReceiver: string;
+}
+
+export const SUPPORTED_DEPOSIT_NETWORKS: readonly DepositNetworkConfig[] = [
+  {
+    chainId: 11155111,
+    chainHex: '0xaa36a7',
+    name: 'Ethereum Sepolia',
+    shortName: 'Sepolia',
+    nativeSymbol: 'ETH',
+    rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+    explorerUrl: 'https://sepolia.etherscan.io',
+    // Official Circle Sepolia USDC (same contract used by HSP QA live settlement)
+    usdcAddress: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238',
+    usdcSymbol: 'USDC',
+    usdcDecimals: 6,
+    vaultReceiver: '0x5F2B9B6f3274396698cD533c20002158D9bB95e8',
+  },
+  {
+    chainId: 84532,
+    chainHex: '0x14a34',
+    name: 'Base Sepolia',
+    shortName: 'Base Sepolia',
+    nativeSymbol: 'ETH',
+    rpcUrl: 'https://sepolia.base.org',
+    explorerUrl: 'https://sepolia.basescan.org',
+    usdcAddress: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+    usdcSymbol: 'USDC',
+    usdcDecimals: 6,
+    vaultReceiver: '0x5F2B9B6f3274396698cD533c20002158D9bB95e8',
+  },
+  {
+    chainId: 177,
+    chainHex: HSK_MAINNET_CHAIN_HEX,
+    name: 'HashKey Chain Mainnet',
+    shortName: 'HSK 177',
+    nativeSymbol: 'HSK',
+    rpcUrl: CHAINS.hskMainnet.rpcUrl,
+    explorerUrl: CHAINS.hskMainnet.explorerUrl,
+    usdcAddress: null,
+    usdcSymbol: 'HSK',
+    usdcDecimals: 18,
+    vaultReceiver: '0x3a8460060904Fe4009C8dFde18D6F1c95Ab1e3D3',
+  },
+] as const;
+
+const ERC20_BALANCE_OF_SELECTOR = '0x70a08231'; // balanceOf(address)
+const ERC20_TRANSFER_SELECTOR = '0xa9059cbb'; // transfer(address,uint256)
+
+export interface OnchainWalletSnapshot {
+  address: string;
+  walletName: string;
+  chainId: 11155111 | 84532 | 177;
+  networkName: string;
+  nativeSymbol: string;
+  nativeBalance: string;
+  usdcSymbol: string;
+  usdcBalance: number | null;
+  usdcAddress: string | null;
+  explorerUrl: string;
+}
+
+function formatUnitsDecimal(raw: bigint, decimals: number, maxFrac = 4): string {
+  const base = 10n ** BigInt(decimals);
+  const whole = raw / base;
+  const frac = raw % base;
+  const fracStr = frac.toString().padStart(decimals, '0').slice(0, maxFrac).replace(/0+$/, '');
+  return fracStr ? `${whole}.${fracStr}` : whole.toString();
+}
+
+export async function ensureDepositNetwork(provider: Eip1193Provider, net: DepositNetworkConfig): Promise<void> {
+  try {
+    await provider.request({
+      method: 'wallet_switchEthereumChain',
+      params: [{ chainId: net.chainHex }],
+    });
+  } catch (err: unknown) {
+    const code = (err as { code?: number })?.code;
+    if (code === 4902 || code === -32603) {
+      await provider.request({
+        method: 'wallet_addEthereumChain',
+        params: [
+          {
+            chainId: net.chainHex,
+            chainName: net.name,
+            nativeCurrency: { name: net.nativeSymbol, symbol: net.nativeSymbol, decimals: 18 },
+            rpcUrls: [net.rpcUrl],
+            blockExplorerUrls: [net.explorerUrl],
+          },
+        ],
+      });
+    } else {
+      throw err;
+    }
+  }
+}
+
+/**
+ * Connects to a real browser wallet (EIP-6963 / MetaMask), switches to the selected network,
+ * and reads live on-chain native & ERC-20 USDC balances directly from RPC.
+ */
+export async function connectWalletAndReadBalances(
+  wallet: DiscoveredWallet,
+  chainId: 11155111 | 84532 | 177,
+): Promise<OnchainWalletSnapshot> {
+  const net = SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === chainId) ?? SUPPORTED_DEPOSIT_NETWORKS[0];
+  const address = await requestAccountOnce(wallet.provider);
+  await ensureDepositNetwork(wallet.provider, net);
+
+  const nativeHex = (await wallet.provider.request({
+    method: 'eth_getBalance',
+    params: [address, 'latest'],
+  })) as string;
+  const nativeRaw = typeof nativeHex === 'string' && nativeHex.startsWith('0x') ? BigInt(nativeHex) : 0n;
+  const nativeBalance = formatUnitsDecimal(nativeRaw, 18, 4);
+
+  let usdcBalance: number | null = null;
+  if (net.usdcAddress) {
+    const data = ERC20_BALANCE_OF_SELECTOR + pad32Hex(address);
+    const balHex = (await wallet.provider
+      .request({
+        method: 'eth_call',
+        params: [{ to: net.usdcAddress, data }, 'latest'],
+      })
+      .catch(() => null)) as string | null;
+    if (balHex && balHex.startsWith('0x') && balHex.length > 2) {
+      const raw = BigInt(balHex);
+      usdcBalance = Number(formatUnitsDecimal(raw, net.usdcDecimals, 2));
+    } else {
+      usdcBalance = 0;
+    }
+  }
+
+  return {
+    address,
+    walletName: wallet.name,
+    chainId: net.chainId,
+    networkName: net.name,
+    nativeSymbol: net.nativeSymbol,
+    nativeBalance,
+    usdcSymbol: net.usdcSymbol,
+    usdcBalance,
+    usdcAddress: net.usdcAddress,
+    explorerUrl: net.explorerUrl,
+  };
+}
+
+/**
+ * Broadcasts a REAL on-chain ERC-20 USDC deposit transfer from the user's connected wallet
+ * to the Mapae Vault receiver on Ethereum Sepolia or Base Sepolia, waits for receipt, and returns the live tx hash.
+ */
+export async function depositUsdcToVaultOnchain(params: {
+  wallet: DiscoveredWallet;
+  chainId: 11155111 | 84532;
+  amountUsd: number;
+}): Promise<{ ownerAddress: string; txHash: string; explorerTxUrl: string; chainId: 11155111 | 84532 }> {
+  const net = SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === params.chainId);
+  if (!net || !net.usdcAddress) {
+    throw new Error('UNSUPPORTED_DEPOSIT_NETWORK');
+  }
+  const amountMicros = BigInt(Math.round(params.amountUsd * 1_000_000));
+  if (amountMicros <= 0n) throw new Error('INVALID_AMOUNT');
+
+  const ownerAddress = await requestAccountOnce(params.wallet.provider);
+  await ensureDepositNetwork(params.wallet.provider, net);
+
+  const data = ERC20_TRANSFER_SELECTOR + pad32Hex(net.vaultReceiver) + uintToWord(amountMicros);
+
+  // Pre-simulate via eth_call so insufficient USDC fails immediately with 0 gas wasted
+  await params.wallet.provider.request({
+    method: 'eth_call',
+    params: [{ from: ownerAddress, to: net.usdcAddress, data }, 'latest'],
+  });
+
+  const txHash = (await params.wallet.provider.request({
+    method: 'eth_sendTransaction',
+    params: [
+      {
+        from: ownerAddress,
+        to: net.usdcAddress,
+        data,
+        value: '0x0',
+      },
+    ],
+  })) as string;
+
+  if (!txHash || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    throw new Error('WALLET_TX_NOT_RETURNED');
+  }
+
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    const receipt = (await params.wallet.provider
+      .request({ method: 'eth_getTransactionReceipt', params: [txHash] })
+      .catch(() => null)) as { status?: string } | null;
+    if (receipt && typeof receipt === 'object') {
+      if (receipt.status !== '0x1') throw new Error('WALLET_TX_REVERTED');
+      break;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 1200));
+  }
+
+  return {
+    ownerAddress,
+    txHash,
+    explorerTxUrl: `${net.explorerUrl}/tx/${txHash}`,
+    chainId: params.chainId,
+  };
+}

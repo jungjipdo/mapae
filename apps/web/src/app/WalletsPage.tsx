@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Plus, X } from 'lucide-react';
+import { ArrowUpRight, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 import { mapaeClient } from '../data/client';
 import { shortHex } from '../data/liveProof';
 import type { MandateItem, WalletAccount, WorkspaceSnapshot } from '../domain/types';
 import { formatUsd, localizeDynamicText, useI18n } from '../i18n';
+import {
+  connectWalletAndReadBalances,
+  depositUsdcToVaultOnchain,
+  discoverWallets,
+  SUPPORTED_DEPOSIT_NETWORKS,
+  type DiscoveredWallet,
+  type OnchainWalletSnapshot,
+} from '../lib/wallet';
 import { AssistantLogo, StatusChip } from '../ui';
 import type { SnapshotMutation } from './AppShell';
 import {
@@ -25,23 +33,45 @@ interface WalletsPageProps {
 const count = (value: number) => value.toLocaleString('en-US');
 const vaultColumns = 'xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_9.5rem]';
 const passColumns = 'xl:grid-cols-[minmax(0,1.5fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.1fr)]';
-const actionClass = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-card px-3.5 text-[14px] font-medium whitespace-nowrap hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
+const actionClass =
+  'inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-card px-3.5 text-[14px] font-medium whitespace-nowrap hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
 
 function chainLabel({ chainName, chainId }: WalletAccount): string {
   return chainName === 'HashKey Chain' ? `HSK ${chainId}` : chainName;
 }
 
 function DepositVaultDialog({
-  wallet, mutate, busy, close,
+  wallet,
+  connectedWallet,
+  onchainInfo,
+  onConnectWeb3,
+  mutate,
+  busy,
+  close,
 }: {
   wallet: WalletAccount;
+  connectedWallet: DiscoveredWallet | null;
+  onchainInfo: OnchainWalletSnapshot | null;
+  onConnectWeb3: (chainId: 11155111 | 84532 | 177) => Promise<DiscoveredWallet | null>;
   mutate: SnapshotMutation;
   busy: boolean;
   close: () => void;
 }) {
   const { locale, t } = useI18n();
+  const isKo = locale === 'ko';
+  const hasBrowserWallet =
+    Boolean(connectedWallet) ||
+    (typeof window !== 'undefined' && Boolean((window as unknown as { ethereum?: unknown }).ethereum));
+  const [mode, setMode] = useState<'onchain' | 'sandbox'>(hasBrowserWallet ? 'onchain' : 'sandbox');
+  const [depositChainId, setDepositChainId] = useState<11155111 | 84532>(11155111);
   const [amount, setAmount] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [txResult, setTxResult] = useState<{ txHash: string; explorerTxUrl: string } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+
+  const selectedNet =
+    SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === depositChainId) ?? SUPPORTED_DEPOSIT_NETWORKS[0];
   const cents = Math.round(Number(amount) * 100);
   const validAmount = cents >= 1 && Number.isSafeInteger(cents + Math.round(wallet.balanceUsd * 100));
 
@@ -53,30 +83,88 @@ function DepositVaultDialog({
     };
   }, []);
 
-  async function deposit(event: FormEvent<HTMLFormElement>) {
+  async function handleDeposit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!validAmount) return;
-    const success = await mutate((current) => {
-      if (!current.wallets.some(({ id, connected }) => id === wallet.id && connected)) return current;
-      return mapaeClient.fundWallet(current, wallet.id, cents / 100);
-    }, t.wallets.toastFunded);
-    if (success) close();
+    if (!validAmount || submitting) return;
+    setErrorMsg(null);
+    setTxResult(null);
+
+    if (mode === 'sandbox') {
+      const success = await mutate((current) => {
+        if (!current.wallets.some(({ id, connected }) => id === wallet.id && connected)) return current;
+        return mapaeClient.fundWallet(current, wallet.id, cents / 100);
+      }, isKo ? '체험용 테스트 한도가 볼트에 반영되었습니다' : 'Sandbox test limit added to vault');
+      if (success) close();
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      let activeWallet = connectedWallet;
+      if (!activeWallet) {
+        activeWallet = await onConnectWeb3(depositChainId);
+      }
+      if (!activeWallet) {
+        setErrorMsg(
+          isKo
+            ? 'MetaMask 등 브라우저 지갑이 필요합니다. 지갑이 없다면 우측 "테스트 한도 추가" 탭을 이용해 체험할 수 있습니다.'
+            : 'No browser wallet detected. Install MetaMask or switch to "Test credit" tab for wallet-free simulation.',
+        );
+        return;
+      }
+      const res = await depositUsdcToVaultOnchain({
+        wallet: activeWallet,
+        chainId: depositChainId,
+        amountUsd: cents / 100,
+      });
+      setTxResult({ txHash: res.txHash, explorerTxUrl: res.explorerTxUrl });
+      await mutate(
+        (current) =>
+          mapaeClient.fundWallet(current, wallet.id, cents / 100, {
+            txHash: res.txHash,
+            chainId: res.chainId,
+            asset: 'USDC',
+            senderAddress: res.ownerAddress,
+          }),
+        isKo ? '온체인 USDC 입금이 확인되어 볼트에 반영되었습니다' : 'On-chain USDC deposit confirmed in vault',
+      );
+      void onConnectWeb3(depositChainId);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : 'DEPOSIT_FAILED';
+      setErrorMsg(
+        raw.includes('WALLET_TX_REVERTED')
+          ? isKo
+            ? '온체인 트랜잭션이 실패했습니다. 선택한 네트워크의 USDC 잔액과 가스비(ETH)를 확인해 주세요.'
+            : 'On-chain transaction reverted. Check your USDC balance and ETH gas on this network.'
+          : isKo
+            ? `지갑 서명 또는 온체인 전송이 취소/실패했습니다 (${raw.slice(0, 80)}).`
+            : `Wallet signing or on-chain transfer failed (${raw.slice(0, 80)}).`,
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
     <dialog
       ref={dialog}
       aria-labelledby="fund-wallet-title"
-      onCancel={(event) => { event.preventDefault(); close(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) close(); }}
-      className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-2xl border border-line bg-card text-ink shadow-pop backdrop:bg-tip/40"
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+      className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-[20px] border border-line bg-card text-ink shadow-pop backdrop:bg-tip/45"
     >
-      <form onSubmit={deposit} className="space-y-4 p-4 sm:p-5">
+      <form onSubmit={(e) => void handleDeposit(e)} className="space-y-4 p-5">
         <header className="flex items-start justify-between gap-2 border-b border-line pb-3">
           <div className="min-w-0">
-            <h2 id="fund-wallet-title" className="text-lg font-semibold">{t.wallets.depositCta}</h2>
-            <div className="mt-1 text-sm font-medium text-ink-2">{presentVaultLabel(wallet.label, locale)}</div>
-            <p className="mt-1 text-[12.5px] leading-relaxed text-muted">{t.wallets.vaultSubtitle}</p>
+            <h2 id="fund-wallet-title" className="text-[18px] font-semibold text-ink">
+              {t.wallets.depositCta}
+            </h2>
+            <div className="mt-0.5 text-[13px] text-muted">{presentVaultLabel(wallet.label, locale)}</div>
           </div>
           <button
             type="button"
@@ -88,8 +176,100 @@ function DepositVaultDialog({
             <X size={18} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </header>
-        <label className="grid gap-1 text-sm text-muted">
-          {t.wallets.amountUsd}
+
+        {/* Honest 2-mode switcher: Real Web3 On-Chain USDC Deposit vs Clearly Labeled Sandbox Test Credit */}
+        <div role="tablist" className="grid grid-cols-2 rounded-[10px] border border-line bg-soft p-0.5 text-[13px] font-medium">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'onchain'}
+            onClick={() => {
+              setMode('onchain');
+              setErrorMsg(null);
+            }}
+            className={`h-9 rounded-[8px] px-2.5 transition-colors ${
+              mode === 'onchain' ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'
+            }`}
+          >
+            {isKo ? '실제 지갑 온체인 입금' : 'On-chain USDC deposit'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'sandbox'}
+            onClick={() => {
+              setMode('sandbox');
+              setErrorMsg(null);
+            }}
+            className={`h-9 rounded-[8px] px-2.5 transition-colors ${
+              mode === 'sandbox' ? 'bg-card text-ink shadow-card' : 'text-muted hover:text-ink'
+            }`}
+          >
+            {isKo ? '테스트 한도 추가' : 'Sandbox test credit'}
+          </button>
+        </div>
+
+        {mode === 'onchain' ? (
+          <div className="space-y-3">
+            <div className="grid gap-1.5">
+              <span className="text-[13px] font-medium text-ink-2">
+                {isKo ? '입금 체인 · 토큰 선택' : 'Deposit network & asset'}
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {([11155111, 84532] as const).map((cid) => {
+                  const cfg = SUPPORTED_DEPOSIT_NETWORKS.find((n) => n.chainId === cid)!;
+                  const active = depositChainId === cid;
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      onClick={() => {
+                        setDepositChainId(cid);
+                        if (connectedWallet) void onConnectWeb3(cid);
+                      }}
+                      className={`rounded-[10px] border px-3 py-2.5 text-left transition-colors ${
+                        active ? 'border-accent bg-accent/[0.06] text-ink' : 'border-line bg-soft/35 text-ink-2 hover:bg-soft'
+                      }`}
+                    >
+                      <div className="text-[13.5px] font-semibold">{cfg.name}</div>
+                      <div className="mt-0.5 text-[12px] text-muted">USDC (ERC-20 · Chain {cfg.chainId})</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-[12px] border border-line bg-soft/40 p-3 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted">{isKo ? '내 지갑 USDC 잔액' : 'Your wallet USDC balance'}</span>
+                <span className="tnum font-semibold text-ink">
+                  {onchainInfo && onchainInfo.chainId === depositChainId && onchainInfo.usdcBalance !== null
+                    ? `${onchainInfo.usdcBalance.toFixed(2)} USDC`
+                    : isKo ? '지갑 연결 후 조회' : 'Connect to read'}
+                </span>
+              </div>
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <span className="text-muted">{isKo ? '볼트 수취 주소' : 'Vault receiver'}</span>
+                <code className="font-mono text-ink-2">{shortHex(selectedNet.vaultReceiver, 6, 4)}</code>
+              </div>
+              {selectedNet.usdcAddress && (
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <span className="text-muted">{isKo ? 'USDC 컨트랙트' : 'USDC contract'}</span>
+                  <code className="font-mono text-ink-2">{shortHex(selectedNet.usdcAddress, 6, 4)}</code>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="rounded-[12px] border border-line bg-soft/45 p-3 text-[12.5px] leading-relaxed text-ink-2">
+            {isKo
+              ? '브라우저 지갑 없이 Mapae 한도·결제 흐름을 체험할 때만 사용하는 테스트 한도입니다. 실제 온체인 자금은 이동하지 않습니다.'
+              : 'Wallet-free sandbox credit for testing Mapae caps and flows. No real on-chain funds move.'}
+          </p>
+        )}
+
+        <label className="grid gap-1.5 text-[13.5px] font-medium text-ink-2">
+          <span>{mode === 'onchain' ? (isKo ? '입금 금액 (USDC)' : 'Deposit amount (USDC)') : t.wallets.amountUsd}</span>
           <input
             autoFocus
             required
@@ -97,19 +277,49 @@ function DepositVaultDialog({
             inputMode="decimal"
             min="0.01"
             step="0.01"
+            placeholder={mode === 'onchain' ? '1.00' : '500'}
             value={amount}
             onChange={(event) => setAmount(event.target.value)}
-            className="tnum min-h-10 min-w-0 rounded-lg border border-line-strong bg-card px-3 text-ink focus-visible:outline-2 focus-visible:outline-accent"
+            className="tnum min-h-10 min-w-0 rounded-[10px] border border-line-strong bg-card px-3 text-[15px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-accent"
           />
         </label>
+
+        {errorMsg && (
+          <p role="alert" className="text-[13px] leading-relaxed text-down">
+            {errorMsg}
+          </p>
+        )}
+
+        {txResult && (
+          <div className="rounded-[12px] border border-money/35 bg-money/[0.08] p-3 text-[13px]">
+            <div className="font-semibold text-money">
+              {isKo ? '온체인 USDC 입금 확정 완료' : 'On-chain USDC deposit confirmed'}
+            </div>
+            <a
+              href={txResult.explorerTxUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 inline-flex items-center gap-1 font-mono text-[12.5px] text-accent underline-offset-2 hover:underline"
+            >
+              <span>{shortHex(txResult.txHash, 10, 8)}</span>
+              <ArrowUpRight size={13} aria-hidden="true" />
+            </a>
+          </div>
+        )}
+
         <footer className="flex justify-end gap-2 border-t border-line pt-3">
-          <button type="button" onClick={close} className={actionClass}>{t.mandates.cancel}</button>
+          <button type="button" onClick={close} className={actionClass}>
+            {t.mandates.cancel}
+          </button>
           <button
             type="submit"
-            disabled={busy || !validAmount}
-            className="min-h-10 rounded-[10px] bg-accent px-4 text-[14px] font-semibold text-on-accent hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50"
+            disabled={busy || submitting || !validAmount}
+            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-4 text-[14px] font-semibold text-on-accent hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50"
           >
-            {t.wallets.depositCta}
+            {submitting && <Loader2 size={15} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />}
+            {mode === 'onchain'
+              ? isKo ? '지갑 서명으로 입금' : 'Sign & deposit USDC'
+              : isKo ? '테스트 한도 추가' : 'Add test credit'}
           </button>
         </footer>
       </form>
@@ -189,9 +399,14 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
   const isKo = locale === 'ko';
   const [depositWalletId, setDepositWalletId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'vault' | 'passes'>('vault');
+  const [selectedChain, setSelectedChain] = useState<11155111 | 84532 | 177>(11155111);
+  const [connectedWallet, setConnectedWallet] = useState<DiscoveredWallet | null>(null);
+  const [onchainInfo, setOnchainInfo] = useState<OnchainWalletSnapshot | null>(null);
+  const [web3Loading, setWeb3Loading] = useState(false);
+  const [web3Error, setWeb3Error] = useState<string | null>(null);
+
   const sandbox = snapshot.env === 'Sandbox';
   const selectedWallet = snapshot.wallets.find(({ id }) => id === depositWalletId);
-
   const vaultSummary = computeVaultSummary(snapshot);
 
   const stats = [
@@ -199,6 +414,37 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
     [t.wallets.allocatedToPasses, formatUsd(vaultSummary.allocatedPassReserve)],
     [t.wallets.activePassesCount, count(vaultSummary.activePassesCount)],
   ] as const;
+
+  async function handleConnectWeb3(chainId: 11155111 | 84532 | 177): Promise<DiscoveredWallet | null> {
+    setWeb3Loading(true);
+    setWeb3Error(null);
+    try {
+      const wallets = await discoverWallets();
+      const wallet = connectedWallet ?? wallets[0] ?? null;
+      if (!wallet) {
+        setWeb3Error(
+          isKo
+            ? '브라우저 지갑(MetaMask·Rabby 등)이 설치되어 있지 않습니다.'
+            : 'No browser wallet (MetaMask, Rabby, etc.) detected.',
+        );
+        return null;
+      }
+      setConnectedWallet(wallet);
+      const info = await connectWalletAndReadBalances(wallet, chainId);
+      setSelectedChain(chainId);
+      setOnchainInfo(info);
+      return wallet;
+    } catch (err) {
+      setWeb3Error(
+        isKo
+          ? `지갑 연결 또는 네트워크 전환에 실패했습니다 (${err instanceof Error ? err.message.slice(0, 60) : '취소됨'}).`
+          : `Wallet connection or network switch failed.`,
+      );
+      return null;
+    } finally {
+      setWeb3Loading(false);
+    }
+  }
 
   function connect(id: string) {
     void mutate((current) => {
@@ -228,6 +474,105 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
           </div>
         ))}
       </dl>
+
+      {/* Real Web3 Wallet & Live On-Chain Chain/Token Balance Inspector */}
+      <section
+        aria-labelledby="web3-wallet-connector"
+        data-testid="web3-wallet-bar"
+        className="min-w-0 rounded-[14px] border border-line bg-card p-4 sm:px-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 id="web3-wallet-connector" className="text-[15px] font-semibold text-ink">
+              {isKo ? '내 Web3 지갑 온체인 연결 · 잔액 조회' : 'Connect Web3 Wallet & Live On-Chain Balance'}
+            </h2>
+            <p className="mt-0.5 text-[13px] text-muted">
+              {isKo
+                ? 'MetaMask 등 본인 지갑을 연결하면 선택한 체인의 실제 USDC·가스 잔액을 조회하고 볼트에 온체인 입금할 수 있습니다.'
+                : 'Connect MetaMask or any browser wallet to inspect live USDC & gas balances and deposit on-chain.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onchainInfo ? (
+              <button
+                type="button"
+                disabled={web3Loading}
+                onClick={() => void handleConnectWeb3(selectedChain)}
+                className={actionClass}
+              >
+                {web3Loading ? (
+                  <Loader2 size={14} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span className="font-mono text-[13px]">{shortHex(onchainInfo.address, 6, 4)}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="connect-web3-wallet"
+                disabled={web3Loading}
+                onClick={() => void handleConnectWeb3(selectedChain)}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-ink px-4 text-[13.5px] font-medium text-card hover:opacity-90 disabled:opacity-50"
+              >
+                {web3Loading && <Loader2 size={14} strokeWidth={1.8} className="motion-safe:animate-spin" aria-hidden="true" />}
+                <span>{isKo ? '브라우저 지갑 연결' : 'Connect browser wallet'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-line pt-3.5">
+          {SUPPORTED_DEPOSIT_NETWORKS.map((net) => {
+            const active = selectedChain === net.chainId;
+            return (
+              <button
+                key={net.chainId}
+                type="button"
+                onClick={() => {
+                  setSelectedChain(net.chainId);
+                  if (connectedWallet) void handleConnectWeb3(net.chainId);
+                }}
+                className={`inline-flex h-8 items-center rounded-[8px] border px-2.5 text-[12.5px] font-medium transition-colors ${
+                  active
+                    ? 'border-accent bg-accent/[0.08] text-ink'
+                    : 'border-line bg-soft/45 text-muted hover:text-ink'
+                }`}
+              >
+                {net.name} ({net.usdcAddress ? 'USDC' : net.nativeSymbol})
+              </button>
+            );
+          })}
+
+          {onchainInfo && (
+            <div className="ml-auto flex flex-wrap items-center gap-3 text-[13px]">
+              {onchainInfo.usdcBalance !== null && (
+                <span className="tnum font-semibold text-money">
+                  {onchainInfo.usdcBalance.toFixed(2)} {onchainInfo.usdcSymbol}
+                </span>
+              )}
+              <span className="tnum text-muted">
+                {onchainInfo.nativeBalance} {onchainInfo.nativeSymbol}
+              </span>
+              <a
+                href={`${onchainInfo.explorerUrl}/address/${onchainInfo.address}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-0.5 text-accent hover:underline"
+              >
+                <span>Explorer</span>
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </a>
+            </div>
+          )}
+        </div>
+
+        {web3Error && (
+          <p role="status" className="mt-2.5 text-[13px] text-down">
+            {web3Error}
+          </p>
+        )}
+      </section>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="tablist" aria-label={isKo ? '볼트 및 결제 패스 보기' : 'Vault and passes tabs'} className="inline-flex max-w-full rounded-[10px] border border-line bg-soft p-0.5">
@@ -273,58 +618,58 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
             {snapshot.wallets.map((wallet) => {
               const allocatedUsd = computeWalletAllocatedUsd(snapshot, wallet.id, wallet.reservedUsd);
               return (
-              <li
-                key={wallet.id}
-                data-wallet-id={wallet.id}
-                className={`grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-3 p-4 sm:gap-4 xl:items-center ${vaultColumns}`}
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[15px] font-semibold wrap-break-word text-ink">
-                      {presentVaultLabel(wallet.label, locale)}
-                    </span>
-                    <StatusChip
-                      label={wallet.connected ? t.wallets.activeStatus : t.wallets.standbyStatus}
-                      tone={wallet.connected ? 'money' : 'neutral'}
-                    />
+                <li
+                  key={wallet.id}
+                  data-wallet-id={wallet.id}
+                  className={`grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-3 p-4 sm:gap-4 xl:items-center ${vaultColumns}`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[15px] font-semibold wrap-break-word text-ink">
+                        {presentVaultLabel(wallet.label, locale)}
+                      </span>
+                      <StatusChip
+                        label={wallet.connected ? t.wallets.activeStatus : t.wallets.standbyStatus}
+                        tone={wallet.connected ? 'money' : 'neutral'}
+                      />
+                    </div>
+                    <div className="mt-1 font-mono text-[13px] text-muted" title={wallet.address}>
+                      {shortHex(wallet.address)}
+                    </div>
                   </div>
-                  <div className="mt-1 font-mono text-[13px] text-muted" title={wallet.address}>
-                    {shortHex(wallet.address)}
+                  <div className="order-3 min-w-0 text-[13.5px] sm:text-[14px] xl:order-none">
+                    <span className="font-medium text-ink">{chainLabel(wallet)}</span>
+                    <span className="mt-0.5 block text-[13px] text-muted">{wallet.asset}</span>
                   </div>
-                </div>
-                <div className="order-3 min-w-0 text-[13.5px] sm:text-[14px] xl:order-none">
-                  <span className="font-medium text-ink">{chainLabel(wallet)}</span>
-                  <span className="mt-0.5 block text-[13px] text-muted">{wallet.asset}</span>
-                </div>
-                <div className="order-2 min-w-0 text-right xl:order-none">
-                  <div className="tnum wrap-anywhere text-[15px] font-semibold text-ink">{formatUsd(wallet.balanceUsd)}</div>
-                  <div className="tnum mt-0.5 wrap-anywhere text-[13px] text-muted">
-                    {formatUsd(allocatedUsd)} {t.wallets.reservedSuffix}
+                  <div className="order-2 min-w-0 text-right xl:order-none">
+                    <div className="tnum wrap-anywhere text-[15px] font-semibold text-ink">{formatUsd(wallet.balanceUsd)}</div>
+                    <div className="tnum mt-0.5 wrap-anywhere text-[13px] text-muted">
+                      {formatUsd(allocatedUsd)} {t.wallets.reservedSuffix}
+                    </div>
                   </div>
-                </div>
-                <div className="order-4 justify-self-end xl:order-none">
-                  {wallet.connected ? (
-                    sandbox ? (
-                      <button
-                        type="button"
-                        aria-haspopup="dialog"
-                        onClick={() => setDepositWalletId(wallet.id)}
-                        disabled={busy}
-                        className={actionClass}
-                      >
-                        <Plus size={15} strokeWidth={1.5} aria-hidden="true" />
-                        <span>{t.wallets.depositCta}</span>
-                      </button>
+                  <div className="order-4 justify-self-end xl:order-none">
+                    {wallet.connected ? (
+                      sandbox ? (
+                        <button
+                          type="button"
+                          aria-haspopup="dialog"
+                          onClick={() => setDepositWalletId(wallet.id)}
+                          disabled={busy}
+                          className={actionClass}
+                        >
+                          <Plus size={15} strokeWidth={1.5} aria-hidden="true" />
+                          <span>{t.wallets.depositCta}</span>
+                        </button>
+                      ) : (
+                        <StatusChip label={isKo ? '비수탁 · 읽기 전용' : 'Non-custodial'} tone="neutral" />
+                      )
                     ) : (
-                      <StatusChip label={isKo ? '비수탁 · 읽기 전용' : 'Non-custodial'} tone="neutral" />
-                    )
-                  ) : (
-                    <button type="button" onClick={() => connect(wallet.id)} disabled={busy} className={actionClass}>
-                      {t.actions.connect}
-                    </button>
-                  )}
-                </div>
-              </li>
+                      <button type="button" onClick={() => connect(wallet.id)} disabled={busy} className={actionClass}>
+                        {t.actions.connect}
+                      </button>
+                    )}
+                  </div>
+                </li>
               );
             })}
             {snapshot.wallets.length === 0 && (
@@ -334,7 +679,15 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
         </section>
       )}
       {selectedWallet && (
-        <DepositVaultDialog wallet={selectedWallet} mutate={mutate} busy={busy} close={() => setDepositWalletId(null)} />
+        <DepositVaultDialog
+          wallet={selectedWallet}
+          connectedWallet={connectedWallet}
+          onchainInfo={onchainInfo}
+          onConnectWeb3={handleConnectWeb3}
+          mutate={mutate}
+          busy={busy}
+          close={() => setDepositWalletId(null)}
+        />
       )}
     </div>
   );

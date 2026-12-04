@@ -570,8 +570,9 @@ export function createAppWithEngine(
   app.get('/api/v1/workspace', (c) => {
     requireOwnerCredential(c);
     // Gateway-internal signal after a verified wallet SIWE signature (stripped from all client requests)
-    if (c.req.header(INTERNAL_MARK_SIWE_HEADER) === '1') {
-      store.markWalletSiweBound();
+    const siweMark = c.req.header(INTERNAL_MARK_SIWE_HEADER);
+    if (siweMark) {
+      store.markWalletSiweBound(siweMark === '1' ? undefined : siweMark);
     }
     return c.json({
       mode: engine.mode,
@@ -620,6 +621,15 @@ export function createAppWithEngine(
     );
     const allowedMerchants = normalizeAllowedMerchants(body.allowedMerchants);
 
+    let driftThresholdBps = 500;
+    if (body.driftThresholdBps !== undefined) {
+      const rawDriftBps = Number(body.driftThresholdBps);
+      if (!Number.isFinite(rawDriftBps) || rawDriftBps < 50 || rawDriftBps > 5000) {
+        return c.json({ error: 'INVALID_DRIFT_THRESHOLD' }, 400);
+      }
+      driftThresholdBps = Math.round(rawDriftBps);
+    }
+
     const record = engine.requestMapae({
       assistantName,
       task: String(body.task ?? 'Mission payment').slice(0, 200),
@@ -628,7 +638,7 @@ export function createAppWithEngine(
       category,
       allowedCategories,
       ttlHours: body.ttlHours !== undefined ? assertTtlHours(body.ttlHours) : 24,
-      driftThresholdBps: body.driftThresholdBps !== undefined ? Number(body.driftThresholdBps) : 500,
+      driftThresholdBps,
     });
 
     store.recordMandateMeta(record.mandateId, {
@@ -660,9 +670,65 @@ export function createAppWithEngine(
     const ownerSession = c.req.header('X-Mapae-Owner-Session');
     const body = await c.req.json().catch(() => ({}));
     const override = resolveCapInput({ capUsd: body.capUsd, budgetKrw: body.budgetKrw });
+    const hskIssueTxHash = normalizeOptionalTxHash(body.hskIssueTxHash);
+    const ownerWalletAddress = normalizeOptionalAddress(body.ownerWalletAddress);
+    const existing = engine.snapshot().mapaes[id];
+    let hskIssueTxVerified: boolean | undefined;
+    if (hskIssueTxHash && onchain.registryAddress && existing) {
+      try {
+        hskIssueTxVerified = await issueTxVerifier({
+          chainId: onchain.chainId,
+          txHash: hskIssueTxHash,
+          registryAddress: onchain.registryAddress,
+          expectedOwner: ownerWalletAddress,
+          expectedAgentSigner: existing.disposablePassAddress ?? '',
+          maxBudgetUsdcMicros: override?.budgetUsdcMicros ?? existing.budgetUsdcMicros,
+          expectedScopeHash: null,
+        });
+      } catch {
+        hskIssueTxVerified = false;
+      }
+    } else if (hskIssueTxHash) {
+      hskIssueTxVerified = false;
+    }
     const record = engine.approveMapae(ownerSession, id, override?.budgetKrw, override?.budgetUsdcMicros);
+    if (hskIssueTxHash || ownerWalletAddress) {
+      engine.attachPassMetadata(id, {
+        hskIssueTxHash,
+        hskIssueTxVerified,
+        ownerWalletAddress,
+      });
+    }
     await indexProxyToken(record);
-    return c.json({ mapae: record, workspace: buildWorkspace(c.req.url) });
+    return c.json({ mapae: engine.snapshot().mapaes[id] ?? record, workspace: buildWorkspace(c.req.url) });
+  });
+
+  // In-app AI Assistant Purchase Simulator: owner triggers the bound AI assistant to quote & pay using its server-side scoped proxyToken (human NEVER pastes raw tokens!)
+  app.post('/api/v1/mapae/:id/assistant-pay', async (c) => {
+    if (engine.mode === 'LIVE') {
+      return c.json({ error: 'ASSISTANT_SIM_FORBIDDEN_IN_LIVE_MODE' }, 403);
+    }
+    const id = c.req.param('id');
+    const ownerSession = c.req.header('X-Mapae-Owner-Session');
+    engine.verifyOwnerSession(ownerSession);
+    const body = (await c.req.json().catch(() => ({}))) as { merchantId?: unknown; sku?: unknown };
+    const merchantId = String(body.merchantId ?? 'homecraft');
+    const sku = body.sku !== undefined ? String(body.sku) : undefined;
+    const mandate = engine.snapshot().mapaes[id];
+    if (!mandate || mandate.status !== 'active' || !mandate.proxyToken) {
+      return c.json({ error: 'MANDATE_NOT_ACTIVE' }, 400);
+    }
+    const quote = await engine.createQuote({ merchantId, sku });
+    await coordinator.indexQuote({ workspaceId, quote });
+    const receipt = await engine.payWithProxyToken({
+      orderId: quote.orderId,
+      proxyToken: mandate.proxyToken,
+    });
+    return c.json({
+      quote,
+      receipt,
+      workspace: buildWorkspace(c.req.url),
+    });
   });
 
   app.post('/api/v1/mapae/:id/approve-drift', async (c) => {
@@ -762,8 +828,13 @@ export function createAppWithEngine(
     }
     engine.verifyOwnerSession(c.req.header('X-Mapae-Owner-Session'));
     const body = await c.req.json();
+    const txHash = normalizeOptionalTxHash(body.txHash);
+    const senderAddress = normalizeOptionalAddress(body.senderAddress);
+    if (senderAddress) {
+      store.markWalletSiweBound(senderAddress);
+    }
     const wallet = store.fundWallet(c.req.param('id'), Number(body.amountUsd));
-    return c.json({ wallet, workspace: buildWorkspace(c.req.url) });
+    return c.json({ wallet, txHash, workspace: buildWorkspace(c.req.url) });
   });
 
   app.post('/api/v1/rails/:id/toggle', (c) => {

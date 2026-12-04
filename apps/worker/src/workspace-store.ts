@@ -158,6 +158,8 @@ export interface WorkspaceStoreState {
   createdAt?: string;
   /** true once a 1-time wallet SIWE (EIP-191) signature was verified for this workspace */
   walletSiweBound?: boolean;
+  /** Bound owner EOA address recorded from 1-time SIWE verification */
+  ownerWalletAddress?: string;
   wallets: WorkspaceWallet[];
   railStatuses: Record<string, 'Active' | 'Standby'>;
   mandateMeta: Record<string, WorkspaceMandateMeta>;
@@ -195,6 +197,9 @@ export interface WorkspaceSnapshotPayload {
   pendingApprovalCount: number;
   /** Exact count of held price-drift orders waiting for owner decision */
   heldDriftCount: number;
+  /** Bound owner EOA address when verified via 1-time SIWE sign-in */
+  ownerWalletAddress?: string | null;
+  walletSiweBound?: boolean;
   dailySpend: Array<{
     date: string;
     label: string;
@@ -1365,9 +1370,19 @@ export class WorkspaceStore {
     return this.state.walletSiweBound === true;
   }
 
-  markWalletSiweBound(): void {
-    if (this.state.walletSiweBound === true) return;
+  getOwnerWalletAddress(): string | null {
+    return this.state.ownerWalletAddress ?? null;
+  }
+
+  markWalletSiweBound(address?: string): void {
+    const normalized = address && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : undefined;
+    if (this.state.walletSiweBound === true && (!normalized || this.state.ownerWalletAddress === normalized)) {
+      return;
+    }
     this.state.walletSiweBound = true;
+    if (normalized) {
+      this.state.ownerWalletAddress = normalized;
+    }
     this.markDirty();
   }
 
@@ -1398,12 +1413,14 @@ export class WorkspaceStore {
     const nextRev = this.state.workspaceRevision + 1;
     const prevCreatedAt = this.state.createdAt;
     const prevSiwe = this.state.walletSiweBound === true;
+    const prevOwnerAddr = this.state.ownerWalletAddress;
     this.state = {
       ...next,
       ownerCookieSecret: next.ownerCookieSecret ?? prevSecret,
       // Workspace identity (age + wallet binding) survives a sandbox data reset
       createdAt: prevCreatedAt ?? next.createdAt ?? LEGACY_WORKSPACE_CREATED_AT,
       walletSiweBound: prevSiwe || next.walletSiweBound === true,
+      ownerWalletAddress: next.ownerWalletAddress ?? prevOwnerAddr,
       workspaceRevision: nextRev,
     };
     this.dirty = true;
@@ -2003,6 +2020,8 @@ export class WorkspaceStore {
       activePassCount,
       pendingApprovalCount,
       heldDriftCount,
+      ownerWalletAddress: this.state.ownerWalletAddress ?? null,
+      walletSiweBound: this.state.walletSiweBound === true,
       dailySpend,
       heatmapDays,
       heatmapRows,

@@ -252,6 +252,8 @@ export interface WorkspaceSnapshot {
   activePassCount?: number;
   pendingApprovalCount?: number;
   heldDriftCount?: number;
+  ownerWalletAddress?: string | null;
+  walletSiweBound?: boolean;
   dailySpend: DailySpendPoint[];
   heatmapDays: Array<{ short: string; day: string; iso: string }>;
   heatmapRows: HeatmapRow[];

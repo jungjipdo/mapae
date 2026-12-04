@@ -2300,4 +2300,83 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     });
     expect(liveSampleRes.status).toBe(403);
   });
+
+  it('supports custom driftThresholdBps, in-app assistant-pay delegation, and on-chain wallet deposit binding', async () => {
+    const cluster = createLocalMapaeCluster({ origin: ORIGIN, registryAddress: REGISTRY });
+    const owner = await bootstrapOwner(cluster);
+
+    // 1. Reject out-of-range driftThresholdBps (< 50 or > 5000)
+    const badDrift = await cluster.request('/api/v1/mapae', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ assistantName: 'OpenAI dots', task: 'Bad slippage', capUsd: 50, driftThresholdBps: 10 }),
+    });
+    expect(badDrift.status).toBe(400);
+    expect(((await badDrift.json()) as any).error).toBe('INVALID_DRIFT_THRESHOLD');
+
+    // 2. Real on-chain deposit proof binds ownerWalletAddress & credits vault balance
+    const senderWallet = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8';
+    const fundRes = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({
+        amountUsd: 120,
+        txHash: `0x${'ef'.repeat(32)}`,
+        chainId: 11155111,
+        asset: 'USDC',
+        senderAddress: senderWallet,
+      }),
+    });
+    expect(fundRes.status).toBe(200);
+    const fundJson = (await fundRes.json()) as any;
+    expect(fundJson.workspace.ownerWalletAddress).toBe(senderWallet);
+    expect(fundJson.workspace.wallets.find((w: any) => w.id === 'w-safe-hsk').balanceUsd).toBeGreaterThanOrEqual(120);
+
+    // 3. Create & approve pass with custom ±3% (300 bps) slippage guard
+    const createRes = await cluster.request('/api/v1/mapae', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({
+        assistantName: 'OpenAI dots',
+        task: 'Custom 3% slippage pass',
+        capUsd: 120,
+        driftThresholdBps: 300,
+        allowedCategories: ['review_api', 'shopping'],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const mandateId = ((await createRes.json()) as any).mapae.mandateId as string;
+
+    const approveRes = await cluster.request(`/api/v1/mapae/${mandateId}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({}),
+    });
+    expect(approveRes.status).toBe(200);
+    const approveJson = (await approveRes.json()) as any;
+    expect(approveJson.workspace.mandates.find((m: any) => m.id === mandateId).driftBps).toBe(300);
+
+    // 4. In-app assistant-pay settles $0.03 silently using server-side proxyToken (never leaking raw mpt_)
+    const autoPayRes = await cluster.request(`/api/v1/mapae/${mandateId}/assistant-pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ merchantId: 'reviewpulse', sku: 'reviews-top20' }),
+    });
+    expect(autoPayRes.status).toBe(200);
+    const autoPayText = await autoPayRes.text();
+    expect(autoPayText).not.toMatch(/mpt_[a-f0-9]{16,}/);
+    const autoPayJson = JSON.parse(autoPayText);
+    expect(autoPayJson.receipt.decision).toBe('auto_settled');
+
+    // 5. Surge quote (+11.5% > ±3% guard) is automatically held for owner approval
+    const surgePayRes = await cluster.request(`/api/v1/mapae/${mandateId}/assistant-pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ merchantId: 'homecraft', sku: 'hc-mist-400-surge' }),
+    });
+    expect(surgePayRes.status).toBe(200);
+    const surgeJson = (await surgePayRes.json()) as any;
+    expect(surgeJson.receipt.decision).toBe('held_price_drift');
+    expect(surgeJson.workspace.activities.filter((a: any) => a.outcome === 'held_drift').length).toBeGreaterThanOrEqual(1);
+  });
 });

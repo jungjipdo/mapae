@@ -22,7 +22,9 @@ import {
   useI18n,
 } from '../i18n';
 import { AssistantLogo, mandateStatusTone, MandateCard, StatusChip, TokenBadge } from '../ui';
+import { anchorPassOnHashKeyOnce, discoverWallets } from '../lib/wallet';
 import type { SnapshotMutation } from './AppShell';
+import { AssistantPurchaseDialog } from './AssistantPurchaseDialog';
 import {
   computeWalletAllocatedUsd,
   CopyButton,
@@ -42,7 +44,13 @@ interface MandatesPageProps {
 
 const categories = ['Data API', 'Commerce', 'Cloud', 'Subscriptions'] as const;
 const CAP_PRESETS = [25, 50, 100, 250] as const;
+const DRIFT_PRESETS_PCT = [1, 3, 5, 10] as const;
 const MAX_CAP_USD = 10_000;
+
+function formatDriftPct(driftBps: number): string {
+  const pct = Number((driftBps / 100).toFixed(1));
+  return `${pct}%`;
+}
 
 const fieldClass = 'h-10 w-full min-w-0 rounded-[10px] border border-line-strong bg-card px-3 text-[14px] text-ink focus-visible:outline-2 focus-visible:outline-accent';
 const buttonClass = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-card px-3.5 text-[14px] font-medium hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
@@ -143,7 +151,7 @@ function PassAuthorityDetails({ mandate }: { mandate: MandateItem }) {
 }
 
 function Propagation({ mandate }: { mandate: MandateItem }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const verifiedOnchainAnchor =
     mandate.hskIssueTxVerified === true ||
     (Boolean(mandate.hskTxHash) && mandate.hskIssueTxVerified !== false);
@@ -164,23 +172,30 @@ function Propagation({ mandate }: { mandate: MandateItem }) {
     ['Base', mandate.ccipDestinations.find(({ chain }) => chain === 'Base' || chain === 'Base Sepolia')?.status],
   ] as const;
   return (
-    <div className="flex flex-wrap gap-1.5" aria-label={t.mandates.ccipPropagation}>
-      <StatusChip label={`HSK · ${hskLabel}`} tone={hskTone} />
-      {destinations.map(([chain, status]) => (
-        <StatusChip
-          key={chain}
-          label={`${chain} · ${
-            status === 'simulated'
-              ? t.v2.honest.ccipSimulated
-              : status === 'mirrored'
-                ? t.mandates.ccipMirrored
-                : status === 'in_transit'
-                  ? t.mandates.ccipInTransit
-                  : t.mandates.ccipStandby
-          }`}
-          tone={status === 'mirrored' ? 'accent' : status === 'in_transit' ? 'warn' : 'neutral'}
-        />
-      ))}
+    <div className="space-y-1.5" aria-label={t.mandates.ccipPropagation}>
+      <p className="text-[12px] leading-relaxed text-muted">
+        {locale === 'ko'
+          ? '패스를 잠그면(철회) Chainlink CCIP로 연결된 이더리움·Base 체인에서도 즉시 결제가 차단됩니다.'
+          : 'Locking this pass broadcasts a Chainlink CCIP stop signal so it cannot spend on Ethereum or Base either.'}
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        <StatusChip label={`HSK · ${hskLabel}`} tone={hskTone} />
+        {destinations.map(([chain, status]) => (
+          <StatusChip
+            key={chain}
+            label={`${chain} · ${
+              status === 'simulated'
+                ? t.v2.honest.ccipSimulated
+                : status === 'mirrored'
+                  ? t.mandates.ccipMirrored
+                  : status === 'in_transit'
+                    ? t.mandates.ccipInTransit
+                    : t.mandates.ccipStandby
+            }`}
+            tone={status === 'mirrored' ? 'accent' : status === 'in_transit' ? 'warn' : 'neutral'}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -209,6 +224,7 @@ function MandateDetails({ mandate, snapshot }: { mandate: MandateItem; snapshot:
         : `${formatUsd(mandate.spentUsd)} / ${formatUsd(mandate.capUsd)} (${locale === 'ko' ? `잔여 ${formatUsd(remaining)}` : `${formatUsd(remaining)} left`})`,
     ],
     [t.mandates.wallet, vaultName ?? '—'],
+    [locale === 'ko' ? '가격 변동 허용폭' : 'Slippage guard', `±${formatDriftPct(mandate.driftBps)}`],
     [t.mandates.allowedMerchants, mandate.allowedMerchants.join(', ') || '—'],
     [t.mandates.expires, mandate.expiresAt],
     [t.mandates.parentMandate, parent?.shortId],
@@ -372,19 +388,72 @@ function PendingRow({
 }) {
   const { locale, t } = useI18n();
   const [capInput, setCapInput] = useState(String(mandate.capUsd));
+  const [anchorOnchain, setAnchorOnchain] = useState(false);
+  const [anchorError, setAnchorError] = useState<string | null>(null);
+  const [anchoring, setAnchoring] = useState(false);
   const cap = Number(capInput);
-  function approve(event: FormEvent<HTMLFormElement>) {
+
+  async function approve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!validCap(cap)) return;
-    void mutate(async (current) => {
+    if (!validCap(cap) || anchoring) return;
+    setAnchorError(null);
+    let anchorPayload: { hskIssueTxHash?: string; ownerWalletAddress?: string } | undefined;
+
+    if (anchorOnchain) {
+      const registry = snapshot.onchain?.registryAddress;
+      const agentSigner = mandate.disposablePassAddress;
+      if (!registry || !agentSigner) {
+        setAnchorError(
+          locale === 'ko'
+            ? '온체인 앵커링에 필요한 레지스트리 또는 패스 주소가 없습니다.'
+            : 'Registry or disposable pass address unavailable for on-chain anchoring.',
+        );
+        return;
+      }
+      setAnchoring(true);
+      try {
+        const wallets = await discoverWallets();
+        if (!wallets[0]) {
+          setAnchorError(
+            locale === 'ko'
+              ? 'MetaMask 등 브라우저 지갑이 감지되지 않았습니다. 체크를 해제하면 테스트 승인으로 진행됩니다.'
+              : 'No browser wallet found. Uncheck to approve without on-chain signing.',
+          );
+          return;
+        }
+        const anchored = await anchorPassOnHashKeyOnce({
+          wallet: wallets[0],
+          registryAddress: registry,
+          chainId: snapshot.onchain?.chainId === 133 ? 133 : 177,
+          agentSigner,
+          capUsd: Math.round(cap * 100) / 100,
+          ttlHours: 24,
+        });
+        anchorPayload = {
+          hskIssueTxHash: anchored.txHash,
+          ownerWalletAddress: anchored.ownerAddress,
+        };
+      } catch (err) {
+        setAnchorError(
+          locale === 'ko'
+            ? `온체인 서명이 취소되었거나 실패했습니다 (${err instanceof Error ? err.message.slice(0, 60) : '오류'}).`
+            : `On-chain signing failed or was cancelled.`,
+        );
+        return;
+      } finally {
+        setAnchoring(false);
+      }
+    }
+
+    const ok = await mutate(async (current) => {
       if (!current.mandates.some((item) => item.id === mandate.id && item.status === 'pending')) return current;
-      return mapaeClient.approveMandate(current, mandate.id, Math.round(cap * 100) / 100);
-    }, t.mandates.toastApproved).then((ok) => {
-      if (!ok) return;
-      const issued = mapaeClient.takeIssuedToken(mandate.id);
-      if (issued) onTokenIssued(issued);
-    });
+      return mapaeClient.approveMandate(current, mandate.id, Math.round(cap * 100) / 100, anchorPayload);
+    }, anchorPayload ? (locale === 'ko' ? 'HSK 177 온체인 서명 승인 완료' : 'Approved & anchored on HSK 177') : t.mandates.toastApproved);
+    if (!ok) return;
+    const issued = mapaeClient.takeIssuedToken(mandate.id);
+    if (issued) onTokenIssued(issued);
   }
+
   return (
     <li id={`mandate-${mandate.id}`} className={open ? 'bg-accent/[.05] ring-1 ring-inset ring-accent/20' : undefined}>
       <div className="grid min-w-0 gap-x-4 gap-y-2.5 px-4 py-3.5 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] md:items-center">
@@ -393,31 +462,52 @@ function PendingRow({
             {open ? <ChevronDown size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" /> : <ChevronRight size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" />}
             <span className="wrap-break-word">{localizeDynamicText(mandate.mission, locale)}</span>
           </button>
-          <div className="mt-1 flex items-center gap-1.5 pl-5 text-sm text-muted">
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-5 text-sm text-muted">
             <AssistantLogo name={mandate.assistantName} size={18} />
             <span>{mandate.assistantName}</span>
+            <span>·</span>
+            <span className="tnum">{locale === 'ko' ? `변동 허용 ±${formatDriftPct(mandate.driftBps)}` : `±${formatDriftPct(mandate.driftBps)} drift`}</span>
           </div>
         </div>
         <div className="min-w-0 pl-5 text-sm md:pl-0">
           <div className="text-muted">{t.mandates.allowedMerchants}</div>
           <div className="wrap-break-word">{mandate.allowedMerchants.join(', ') || '—'}</div>
         </div>
-        <form onSubmit={approve} className="flex flex-wrap items-end gap-2 pl-5 md:pl-0">
-          <label className="min-w-0 text-sm text-muted">
-            {t.mandates.capUsd}
-            <input
-              type="number"
-              inputMode="decimal"
-              min="0.01"
-              max={MAX_CAP_USD}
-              step="0.01"
-              required
-              value={capInput}
-              onChange={(event) => setCapInput(event.target.value)}
-              className="tnum mt-1 block h-9 w-24 rounded-lg border border-line-strong bg-card px-2 text-right text-ink focus-visible:outline-2 focus-visible:outline-accent"
-            />
-          </label>
-          <button type="submit" disabled={busy || !validCap(cap)} className={primaryClass}>{t.actions.approve}</button>
+        <form onSubmit={(e) => void approve(e)} className="flex flex-col items-start gap-2 pl-5 md:items-end md:pl-0">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-0 text-sm text-muted">
+              {t.mandates.capUsd}
+              <input
+                type="number"
+                inputMode="decimal"
+                min="0.01"
+                max={MAX_CAP_USD}
+                step="0.01"
+                required
+                value={capInput}
+                onChange={(event) => setCapInput(event.target.value)}
+                className="tnum mt-1 block h-9 w-24 rounded-lg border border-line-strong bg-card px-2 text-right text-ink focus-visible:outline-2 focus-visible:outline-accent"
+              />
+            </label>
+            <button type="submit" disabled={busy || anchoring || !validCap(cap)} className={primaryClass}>
+              {anchoring ? (locale === 'ko' ? '지갑 서명 중…' : 'Signing…') : t.actions.approve}
+            </button>
+          </div>
+          {snapshot.onchain?.registryAddress && mandate.disposablePassAddress && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
+              <input
+                type="checkbox"
+                checked={anchorOnchain}
+                onChange={(e) => {
+                  setAnchorOnchain(e.target.checked);
+                  setAnchorError(null);
+                }}
+                className="size-3.5 accent-accent"
+              />
+              <span>{locale === 'ko' ? '내 지갑으로 HSK 177 온체인 앵커링' : 'Anchor on HSK 177 with wallet'}</span>
+            </label>
+          )}
+          {anchorError && <p role="alert" className="text-[12px] text-down">{anchorError}</p>}
         </form>
       </div>
       {open && <MandateDetails mandate={mandate} snapshot={snapshot} />}
@@ -446,6 +536,7 @@ function NewMandateDialog({
   const [assistantId, setAssistantId] = useState('');
   const [mission, setMission] = useState('');
   const [cap, setCap] = useState('');
+  const [driftPctInput, setDriftPctInput] = useState('5');
   const [selectedCategories, setCategories] = useState<string[]>([]);
 
   const connectedAssistants = snapshot.connections.filter((c) => c.status === 'Connected');
@@ -498,9 +589,12 @@ function NewMandateDialog({
   }
 
   const parsedCap = Number(cap);
+  const parsedDriftPct = Number(driftPctInput);
+  const driftValid = Number.isFinite(parsedDriftPct) && parsedDriftPct >= 0.5 && parsedDriftPct <= 50;
+  const resolvedDriftBps = driftValid ? Math.round(parsedDriftPct * 100) : 500;
   const capInRange = validCap(parsedCap);
   const capExceedsVault = capInRange && enforceVaultCap && (!fundingVault || parsedCap > vaultAvailable);
-  const capValid = capInRange && !capExceedsVault;
+  const capValid = capInRange && !capExceedsVault && driftValid;
   const step2Ready = Boolean(mission.trim() && selectedCategories.length > 0);
   const ready = Boolean(assistantId && fundingVault && mission.trim() && capValid && selectedCategories.length > 0);
   const stepMeta = t.mandates.wizard.steps[step - 1];
@@ -533,6 +627,7 @@ function NewMandateDialog({
         mission: mission.trim(),
         capUsd: roundCap,
         categories: selectedCategories,
+        driftBps: resolvedDriftBps,
       });
     }, t.mandates.toastCreated);
     if (success) close();
@@ -807,6 +902,57 @@ function NewMandateDialog({
                     </div>
                   </div>
 
+                  <div className="space-y-2 rounded-[12px] border border-line bg-soft/35 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-ink-2">
+                        {locale === 'ko' ? '가격 변동 허용폭 (슬리피지)' : 'Price-drift limit (slippage)'}
+                      </span>
+                      <span className="tnum text-[13px] font-semibold text-ink">
+                        ±{driftValid ? Number(parsedDriftPct.toFixed(1)) : 5}%
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {DRIFT_PRESETS_PCT.map((pct) => {
+                        const active = Number(driftPctInput) === pct;
+                        return (
+                          <button
+                            key={pct}
+                            type="button"
+                            data-testid={`wizard-drift-${pct}`}
+                            onClick={() => setDriftPctInput(String(pct))}
+                            className={`tnum h-8 rounded-[8px] border px-2.5 text-[13px] font-medium transition-colors ${
+                              active
+                                ? 'border-accent bg-accent/[0.08] text-accent'
+                                : 'border-line-strong bg-card text-ink-2 hover:bg-soft'
+                            }`}
+                          >
+                            ±{pct}%
+                          </button>
+                        );
+                      })}
+                      <label className="ml-auto inline-flex items-center gap-1 text-[12.5px] text-muted">
+                        <span className="sr-only">{locale === 'ko' ? '직접 입력 (%)' : 'Custom (%)'}</span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0.5"
+                          max="50"
+                          step="0.5"
+                          value={driftPctInput}
+                          onChange={(e) => setDriftPctInput(e.target.value)}
+                          aria-label={locale === 'ko' ? '가격 변동 허용폭 직접 입력 (%)' : 'Custom slippage percent'}
+                          className="tnum h-8 w-16 rounded-[8px] border border-line-strong bg-card px-2 text-right text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        />
+                        <span>%</span>
+                      </label>
+                    </div>
+                    <p className="text-[12px] leading-relaxed text-muted">
+                      {locale === 'ko'
+                        ? '견적 대비 설정한 비율 이상 가격이 오르면 자동 보류 후 승인 요청을 보냅니다 (0.5%~50%).'
+                        : 'Orders rising above your chosen % over quote pause for owner confirmation (0.5%–50%).'}
+                    </p>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                     {CAP_PRESETS.map((preset) => {
                       const active = Number(cap) === preset;
@@ -898,6 +1044,12 @@ function NewMandateDialog({
                         <dd className="tnum text-[18px] font-semibold text-ink">{formatUsd(parsedCap)}</dd>
                       </div>
                       <div className="flex items-center justify-between gap-3">
+                        <dt className="text-muted">{locale === 'ko' ? '가격 변동 허용폭' : 'Slippage guard'}</dt>
+                        <dd className="tnum text-right text-[13.5px] font-medium text-ink">
+                          ±{formatDriftPct(resolvedDriftBps)}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
                         <dt className="text-muted">{t.mandates.wizard.fundingSourceLabel}</dt>
                         <dd className="text-right text-[13.5px] font-medium text-ink-2">
                           {t.mandates.wizard.fundingSourceValue}
@@ -960,6 +1112,7 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy, onNav
   const [showNew, setShowNew] = useState(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [issuedHandoff, setIssuedHandoff] = useState<IssuedProxyTokenHandoff | null>(null);
+  const [testPurchaseMandateId, setTestPurchaseMandateId] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [selection, setSelection] = useState<{ link: string | null; id: string | null }>();
   const pending = snapshot.mandates.filter(({ status }) => status === 'pending');
@@ -1019,15 +1172,14 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy, onNav
               {copiedToken ? <Check size={15} strokeWidth={1.5} aria-hidden="true" /> : <Copy size={15} strokeWidth={1.5} aria-hidden="true" />}
               {copiedToken ? t.actions.copied : t.actions.copy}
             </button>
-            <a
-              href="/merchants/homecraft/checkout"
-              target="_blank"
-              rel="noreferrer"
-              className={buttonClass}
+            <button
+              type="button"
+              data-testid="open-assistant-purchase-overlay"
+              onClick={() => setTestPurchaseMandateId(issuedHandoff.mandateId)}
+              className={primaryClass}
             >
-              <span>{locale === 'ko' ? '머천트 결제 열기' : 'Open checkout'}</span>
-              <ArrowUpRight size={15} strokeWidth={1.5} aria-hidden="true" />
-            </a>
+              <span>{locale === 'ko' ? '비서 자동 구매 시연' : 'Test AI auto-purchase'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setIssuedHandoff(null)}
@@ -1079,7 +1231,7 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy, onNav
             </button>
           )}
         </header>
-        <div className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_7.5rem] gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid">
+        <div className="hidden grid-cols-[minmax(0,1.5fr)_minmax(0,1.05fr)_minmax(0,0.9fr)_12.5rem] gap-4 border-b border-line bg-side/50 px-4 py-3 text-[13px] font-medium text-muted xl:grid">
           <span>{t.mandates.mission}</span><span>{t.mandates.allowance}</span><span>{t.mandates.status}</span><span className="text-right">{t.mandates.action}</span>
         </div>
         <ul className="divide-y divide-line">
@@ -1088,7 +1240,7 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy, onNav
             const confirming = confirmRevokeId === mandate.id;
             return (
               <li key={mandate.id} id={`mandate-${mandate.id}`} className={open ? 'bg-soft/45' : undefined}>
-                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-3 px-4 py-3.5 sm:gap-4 sm:py-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_7.5rem] xl:items-center">
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-3 px-4 py-3.5 sm:gap-4 sm:py-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1.05fr)_minmax(0,0.9fr)_12.5rem] xl:items-center">
                   <div className="min-w-0" style={{ paddingInlineStart: `${Math.min(depth, 3)}rem` }}>
                     <button type="button" aria-expanded={open} onClick={() => toggle(mandate.id)} className="flex min-w-0 items-start gap-1.5 rounded-[6px] text-left text-[15px] font-medium hover:underline focus-visible:outline-2 focus-visible:outline-accent">
                       {open ? <ChevronDown size={16} strokeWidth={1.5} className="mt-1 shrink-0" aria-hidden="true" /> : <ChevronRight size={16} strokeWidth={1.5} className="mt-1 shrink-0" aria-hidden="true" />}
@@ -1133,7 +1285,19 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy, onNav
                           </button>
                         </div>
                       ) : (
-                        <button type="button" disabled={busy} onClick={() => setConfirmRevokeId(mandate.id)} className={buttonClass}>{t.actions.revoke}</button>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {snapshot.env === 'Sandbox' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setTestPurchaseMandateId(mandate.id)}
+                              className="inline-flex h-9 items-center rounded-[9px] border border-line-strong bg-soft/70 px-2.5 text-[13px] font-medium text-ink hover:bg-soft"
+                            >
+                              {locale === 'ko' ? '주문 시연' : 'Test order'}
+                            </button>
+                          )}
+                          <button type="button" disabled={busy} onClick={() => setConfirmRevokeId(mandate.id)} className={buttonClass}>{t.actions.revoke}</button>
+                        </div>
                       )
                     )}
                   </div>
@@ -1154,6 +1318,14 @@ export function MandatesPage({ snapshot, highlightMandateId, mutate, busy, onNav
           )}
         </ul>
       </section>
+      <AssistantPurchaseDialog
+        mandate={snapshot.mandates.find((m) => m.id === testPurchaseMandateId) ?? null}
+        snapshot={snapshot}
+        mutate={mutate}
+        busy={busy}
+        onClose={() => setTestPurchaseMandateId(null)}
+        onNavigateActivity={() => onNavigate?.('activity')}
+      />
       {showNew && (
         <NewMandateDialog
           snapshot={snapshot}

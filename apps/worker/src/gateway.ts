@@ -289,11 +289,11 @@ async function fetchWorkspaceSnapshot(
   origin: string,
   workspaceId: string,
   ownerCookieSecret: string,
-  opts?: { markWalletSiweBound?: boolean },
+  opts?: { markWalletSiweBound?: boolean; siweAddress?: string },
 ): Promise<{ ok: boolean; status: number; workspace?: unknown }> {
   const headers: Record<string, string> = { 'X-Mapae-Owner-Key': ownerCookieSecret, 'X-Mapae-Workspace': workspaceId };
   // Internal-only header: built here by the gateway, never forwarded from clients (sanitize() strips it)
-  if (opts?.markWalletSiweBound) headers[INTERNAL_MARK_SIWE_HEADER] = '1';
+  if (opts?.markWalletSiweBound) headers[INTERNAL_MARK_SIWE_HEADER] = opts.siweAddress ?? '1';
   const req = new Request(`${origin}/api/v1/workspace`, { method: 'GET', headers });
   const res = await deps.forward(workspaceId, req, ownerCookieSecret);
   if (!res.ok) return { ok: false, status: res.status };
@@ -405,6 +405,7 @@ async function handleSiweVerify(rawRequest: Request, deps: GatewayDeps): Promise
   // Signature verified above → mark the bound workspace as wallet-SIWE-bound (may approve public requests)
   const snap = await fetchWorkspaceSnapshot(deps, url.origin, binding.workspaceId, binding.ownerCookieSecret, {
     markWalletSiweBound: true,
+    siweAddress: address,
   });
   if (!snap.ok) return jsonError('WALLET_WORKSPACE_UNAVAILABLE', 502);
   const res = Response.json(

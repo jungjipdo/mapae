@@ -6,6 +6,8 @@ import type { AppView, DateRangePreset, WorkspaceSnapshot } from '../domain/type
 import { mapaeClient } from '../data/client';
 import { LocaleToggle, useI18n } from '../i18n';
 import { BrandMark } from '../ui';
+import { shortHex } from '../data/liveProof';
+import { AccountSyncDialog } from './AccountSyncDialog';
 import { ActivityPage } from './ActivityPage';
 import { ConnectionsPage } from './ConnectionsPage';
 import { ConsoleGuideOverlay } from './ConsoleGuideOverlay';
@@ -73,6 +75,7 @@ export function AppShell({
       return true;
     }
   });
+  const [accountOpen, setAccountOpen] = useState(false);
   const menuRegion = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const toastRegion = useRef<HTMLDivElement>(null);
@@ -363,6 +366,21 @@ export function AppShell({
         <div className="mt-auto space-y-1.5 border-t border-line pt-4">
           <button
             type="button"
+            data-testid="open-account-button"
+            onClick={() => setAccountOpen(true)}
+            className="flex h-10 w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-card px-3 text-left text-[13.5px] font-medium text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <span className="truncate">
+              {snapshot.ownerWalletAddress
+                ? shortHex(snapshot.ownerWalletAddress, 6, 4)
+                : locale === 'ko' ? '계정 · 모바일 QR' : 'Account & QR'}
+            </span>
+            {snapshot.ownerWalletAddress && (
+              <span className="shrink-0 text-[11.5px] font-medium text-money">SIWE</span>
+            )}
+          </button>
+          <button
+            type="button"
             data-testid="open-guide-button"
             onClick={() => setGuideOpen(true)}
             className="flex h-10 w-full items-center rounded-[10px] border border-line bg-card px-3 text-left text-[13.5px] font-medium text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent"
@@ -377,18 +395,17 @@ export function AppShell({
       </aside>
 
       <main data-workspace-id={snapshot.workspaceId} className="min-w-0 flex-1 px-4 pb-10 sm:px-6 lg:px-8">
-        <header className="relative z-10 flex min-w-0 flex-col gap-2 py-3.5 lg:min-h-[76px] lg:flex-row lg:items-center lg:justify-between lg:py-4">
-          <div className="flex min-w-0 flex-nowrap items-center justify-between gap-1.5 lg:contents">
-            <div ref={menuRegion} className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5 lg:flex-initial">
-              <button type="button" aria-label={t.brand.homeAria} onClick={onBackLanding} className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent lg:hidden">
+        <header className="relative z-10 flex min-w-0 flex-col gap-2.5 py-3 lg:min-h-[76px] lg:flex-row lg:items-center lg:justify-between lg:py-4">
+          <div className="flex min-w-0 flex-nowrap items-center justify-between gap-2 lg:contents">
+            <div ref={menuRegion} className="flex min-w-0 items-center gap-2 lg:hidden">
+              <button type="button" aria-label={t.brand.homeAria} onClick={onBackLanding} className="inline-flex h-8 shrink-0 items-center rounded-full px-0.5 hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent">
                 <BrandMark size={26} showWordmark={false} />
               </button>
-              <h1 className="min-w-0 flex-1 truncate whitespace-nowrap text-[16px] font-semibold tracking-[-0.022em] sm:text-[18px] lg:flex-none lg:text-[28px]">{t.nav[view]}</h1>
               <nav
                 id="console-menu"
                 aria-label="Mobile console"
                 hidden={!menuOpen}
-                className={`absolute inset-x-0 top-13 z-20 grid-cols-3 gap-1.5 rounded-[14px] bg-card p-2 shadow-pop lg:hidden ${menuOpen ? 'grid' : 'hidden'}`}
+                className={`absolute inset-x-0 top-12 z-20 grid-cols-3 gap-1.5 rounded-[14px] bg-card p-2 shadow-pop lg:hidden ${menuOpen ? 'grid' : 'hidden'}`}
               >
                 {navItems(true)}
               </nav>
@@ -413,6 +430,16 @@ export function AppShell({
                   ))}
                 </div>
               )}
+              <button
+                type="button"
+                data-testid="open-account-button-mobile"
+                onClick={() => setAccountOpen(true)}
+                className="inline-flex h-8 shrink-0 items-center justify-center rounded-[9px] border border-line-strong bg-card px-2.5 text-[12px] font-medium whitespace-nowrap text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent sm:text-[12.5px] lg:hidden"
+              >
+                {snapshot.ownerWalletAddress
+                  ? shortHex(snapshot.ownerWalletAddress, 4, 3)
+                  : locale === 'ko' ? '계정' : 'Account'}
+              </button>
               <button
                 type="button"
                 data-testid="open-guide-button-mobile"
@@ -446,10 +473,14 @@ export function AppShell({
             </div>
           </div>
 
-          {/* Mobile date range row (Overview & Activity only) */}
-          {(view === 'overview' || view === 'activity') && (
-            <div className="flex justify-end lg:hidden">
-              <div role="group" aria-label={t.nav.dateRange} className="inline-flex shrink-0 rounded-[10px] border border-line bg-soft p-0.5">
+          <div className="flex min-w-0 items-center justify-between gap-2 lg:contents">
+            <h1 className="min-w-0 truncate text-[21px] font-semibold tracking-[-0.022em] lg:order-first lg:text-[28px]">
+              {t.nav[view]}
+            </h1>
+
+            {/* Mobile date range selector (Overview & Activity only) */}
+            {(view === 'overview' || view === 'activity') && (
+              <div role="group" aria-label={t.nav.dateRange} className="inline-flex shrink-0 rounded-[10px] border border-line bg-soft p-0.5 lg:hidden">
                 {ranges.map((preset) => (
                   <button
                     key={preset}
@@ -465,8 +496,8 @@ export function AppShell({
                   </button>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </header>
 
         {view === 'overview' && (
@@ -502,6 +533,14 @@ export function AppShell({
         {view === 'wallets' && <WalletsPage snapshot={snapshot} mutate={mutate} busy={busy} />}
         {view === 'connections' && <ConnectionsPage snapshot={snapshot} mutate={mutate} busy={busy} onViewMandate={openMandate} />}
       </main>
+
+      <AccountSyncDialog
+        open={accountOpen}
+        snapshot={snapshot}
+        mutate={mutate}
+        busy={busy}
+        onClose={() => setAccountOpen(false)}
+      />
 
       <ConsoleGuideOverlay
         open={guideOpen}

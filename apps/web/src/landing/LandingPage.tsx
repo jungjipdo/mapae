@@ -450,12 +450,12 @@ export function LandingPage({
             <div className="relative z-10">
               <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#9aa0ae]">
                 <Lock size={14} strokeWidth={1.8} className="text-[#7492ff]" />
-                {isKo ? '멀티 지갑 · 격리 서명 경계' : 'Zero-key vault boundary'}
+                {isKo ? '비수탁 볼트 · 격리 서명 경계' : 'Zero-key vault boundary'}
               </span>
               <h3 className="mt-2 max-w-[18ch] text-[24px] font-semibold leading-[1.2] text-white sm:text-[28px]">
                 {isKo
-                  ? 'Safe 멀티시그부터 EOA까지 어떤 지갑이든 안전하게 연결'
-                  : 'Connect Safe multisigs or EOAs without exposing a single key'}
+                  ? '내 지갑 키는 그대로 두고, 비서엔 한도 패스만 발급'
+                  : 'Keep your wallet keys sealed while your AI pays within limits'}
               </h3>
             </div>
 
@@ -465,19 +465,32 @@ export function LandingPage({
                   <dt className="text-[13px] text-[#9aa0ae]">
                     {isKo ? '비서 노출 키' : 'Keys in AI'}
                   </dt>
-                  <dd className="mt-1 tnum text-[24px] font-semibold text-[#34c48b]">0</dd>
+                  <dd className="mt-1 tnum text-[22px] font-semibold text-[#34c48b] sm:text-[24px]">
+                    {isKo ? '0개' : '0'}
+                  </dd>
+                  <p className="mt-0.5 text-[11.5px] leading-snug text-[#8b92a3]">
+                    {isKo ? '개인키 완전 분리' : 'Private keys isolated'}
+                  </p>
                 </div>
                 <div>
                   <dt className="text-[13px] text-[#9aa0ae]">
-                    {isKo ? '가격 변동 차단' : 'Drift guard'}
+                    {isKo ? '가격 변동 차단' : 'Slippage guard'}
                   </dt>
-                  <dd className="mt-1 tnum text-[24px] font-semibold text-white">5%</dd>
+                  <dd className="mt-1 text-[20px] font-semibold text-white sm:text-[22px]">
+                    {isKo ? '직접 설정' : 'Custom'}
+                  </dd>
+                  <p className="mt-0.5 text-[11.5px] leading-snug text-[#8b92a3]">
+                    {isKo ? '허용폭 초과 시 보류' : 'Holds sudden price jumps'}
+                  </p>
                 </div>
                 <div>
                   <dt className="text-[13px] text-[#9aa0ae]">
-                    {isKo ? '멀티체인 철회' : 'Global freeze'}
+                    {isKo ? '전 체인 즉시 잠금' : 'All-chain lock'}
                   </dt>
-                  <dd className="mt-1 text-[24px] font-semibold text-[#7492ff]">CCIP</dd>
+                  <dd className="mt-1 text-[22px] font-semibold text-[#7492ff] sm:text-[24px]">CCIP</dd>
+                  <p className="mt-0.5 text-[11.5px] leading-snug text-[#8b92a3]">
+                    {isKo ? '잠금 시 타 체인 동시 차단' : 'Blocks spend on all chains'}
+                  </p>
                 </div>
               </dl>
 
@@ -487,7 +500,7 @@ export function LandingPage({
                   onClick={() => onOpenApp('wallets')}
                   className="inline-flex h-10 items-center gap-1.5 rounded-[10px] bg-white px-4 text-[14px] font-medium text-[#101216] transition-opacity hover:opacity-90"
                 >
-                  <span>{isKo ? '지갑 · 결제 레일 관리' : 'Manage Wallets & Rails'}</span>
+                  <span>{isKo ? '볼트 · 결제 패스 관리' : 'Manage Vault & Passes'}</span>
                   <ArrowRight size={15} strokeWidth={1.8} />
                 </button>
                 <button
@@ -495,7 +508,7 @@ export function LandingPage({
                   onClick={() => onOpenApp('mandates')}
                   className="inline-flex h-10 items-center gap-1.5 rounded-[10px] border border-white/20 bg-white/[0.08] px-4 text-[14px] font-medium text-white transition-colors hover:bg-white/[0.14]"
                 >
-                  <span>{isKo ? '위임장 보기' : 'Inspect Mandates'}</span>
+                  <span>{isKo ? '결제 패스 보기' : 'Inspect Passes'}</span>
                 </button>
               </div>
             </div>
