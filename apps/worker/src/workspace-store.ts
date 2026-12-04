@@ -1421,8 +1421,29 @@ export class WorkspaceStore {
     const prevCreatedAt = this.state.createdAt;
     const prevSiwe = this.state.walletSiweBound === true;
     const prevOwnerAddr = this.state.ownerWalletAddress;
+    // Preserve verified on-chain USDC deposits across sandbox test-record resets so claimed tx credits are never lost
+    const prevVerifiedById = new Map(
+      this.state.wallets
+        .filter((w) => (w.verifiedOnchainDepositUsd ?? 0) > 0)
+        .map((w) => [w.id, w]),
+    );
+    const mergedWallets = next.wallets.map((w) => {
+      const prev = prevVerifiedById.get(w.id);
+      if (!prev || (w.verifiedOnchainDepositUsd ?? 0) > 0) return w;
+      const verifiedUsd = prev.verifiedOnchainDepositUsd ?? 0;
+      const nextCents = Math.round(w.balanceUsd * 100) + Math.round(verifiedUsd * 100);
+      return {
+        ...w,
+        balanceUsd: nextCents / 100,
+        verifiedOnchainDepositUsd: verifiedUsd,
+        lastDepositTxHash: prev.lastDepositTxHash,
+        lastDepositChainId: prev.lastDepositChainId,
+        lastDepositSender: prev.lastDepositSender,
+      };
+    });
     this.state = {
       ...next,
+      wallets: mergedWallets,
       ownerCookieSecret: next.ownerCookieSecret ?? prevSecret,
       // Workspace identity (age + wallet binding) survives a sandbox data reset
       createdAt: prevCreatedAt ?? next.createdAt ?? LEGACY_WORKSPACE_CREATED_AT,

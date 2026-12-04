@@ -369,8 +369,8 @@ export function AccountSyncDialog({ open, snapshot, mutate, busy, onClose }: Acc
                 </div>
                 <p className="mt-0.5 text-[12px] text-muted">
                   {isKo
-                    ? '분실한 휴대폰이나 공용 PC의 세션을 즉시 무효화하고 현재 기기만 유지합니다.'
-                    : 'Rotate owner credentials to revoke lost phones or shared browsers while keeping this device signed in.'}
+                    ? '분실한 휴대폰이나 공용 PC의 브라우저 세션을 즉시 무효화하고 현재 기기만 유지합니다(기존 OAuth·활성 결제 패스는 결제 패스 탭에서 개별 철회).'
+                    : 'Rotate owner cookies to sign out lost phones or shared browsers while keeping this device signed in (revoke active passes individually in Payment Passes).'}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">

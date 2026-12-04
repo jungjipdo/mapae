@@ -8,6 +8,7 @@ import {
   connectWalletAndReadBalances,
   depositUsdcToVaultOnchain,
   discoverWallets,
+  signWorkspaceSiweOnce,
   SUPPORTED_DEPOSIT_NETWORKS,
   type DiscoveredWallet,
   type OnchainWalletSnapshot,
@@ -42,6 +43,7 @@ function chainLabel({ chainName, chainId }: WalletAccount): string {
 
 function DepositVaultDialog({
   wallet,
+  ownerWalletAddress,
   connectedWallet,
   onchainInfo,
   onConnectWeb3,
@@ -50,6 +52,7 @@ function DepositVaultDialog({
   close,
 }: {
   wallet: WalletAccount;
+  ownerWalletAddress?: string | null;
   connectedWallet: DiscoveredWallet | null;
   onchainInfo: OnchainWalletSnapshot | null;
   onConnectWeb3: (chainId: 11155111 | 84532 | 177) => Promise<DiscoveredWallet | null>;
@@ -111,6 +114,24 @@ function DepositVaultDialog({
             : 'No browser wallet detected. Install MetaMask or switch to "Test credit" tab for wallet-free simulation.',
         );
         return;
+      }
+      // Bind wallet ownership via gasless 1-time SIWE first so server can enforce Transfer.from === ownerWalletAddress (blocks cross-workspace deposit front-running)
+      if (!ownerWalletAddress) {
+        const nonce = await mapaeClient.requestSiweNonce();
+        if (!nonce.ok) throw new Error('SIWE_NONCE_FAILED');
+        const signed = await signWorkspaceSiweOnce({
+          wallet: activeWallet,
+          nonce: nonce.data.nonce,
+          domain: nonce.data.domain,
+          uri: nonce.data.uri,
+          chainId: nonce.data.chainId,
+          messageTemplate: nonce.data.messageTemplate,
+        });
+        const verifiedSiwe = await mapaeClient.verifySiwe({ ...signed, nonce: nonce.data.nonce });
+        if (!verifiedSiwe.ok) throw new Error('SIWE_VERIFY_FAILED');
+        if (verifiedSiwe.data.workspace) {
+          await mutate(async () => verifiedSiwe.data.workspace!);
+        }
       }
       const res = await depositUsdcToVaultOnchain({
         wallet: activeWallet,
@@ -703,6 +724,7 @@ export function WalletsPage({ snapshot, mutate, busy }: WalletsPageProps) {
       {selectedWallet && (
         <DepositVaultDialog
           wallet={selectedWallet}
+          ownerWalletAddress={snapshot.ownerWalletAddress}
           connectedWallet={connectedWallet}
           onchainInfo={onchainInfo}
           onConnectWeb3={handleConnectWeb3}

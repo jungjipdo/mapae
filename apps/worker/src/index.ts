@@ -799,9 +799,8 @@ export function createAppWithEngine(
     requireOwnerCredential(c);
     engine.verifyOwnerSession(c.req.header('X-Mapae-Owner-Session'));
     const nextCookieSecret = `ownc_${randomHex(16)}`;
-    store.setOwnerCookieSecret(nextCookieSecret);
-    const nextSessionToken = engine.rotateOwnerSessionToken();
     const boundAddr = store.getOwnerWalletAddress();
+    // Sync coordinator SIWE wallet binding FIRST so SIWE recovery never drifts if coordinator fails
     if (boundAddr) {
       await coordinator.updateWalletSecret({
         address: boundAddr,
@@ -809,6 +808,8 @@ export function createAppWithEngine(
         ownerCookieSecret: nextCookieSecret,
       });
     }
+    store.setOwnerCookieSecret(nextCookieSecret);
+    const nextSessionToken = engine.rotateOwnerSessionToken();
     const body = Response.json({
       ok: true,
       workspaceId,
@@ -932,6 +933,7 @@ export function createAppWithEngine(
         });
       } catch (err) {
         engine.revokeAndPropagate(ownerSession, id);
+        await coordinator.releaseApproval({ requestId: existing.requestId }).catch(() => undefined);
         await releaseAnchor();
         throw err;
       }
@@ -1069,15 +1071,22 @@ export function createAppWithEngine(
     engine.verifyOwnerSession(c.req.header('X-Mapae-Owner-Session'));
     const body = await c.req.json();
     const txHash = normalizeOptionalTxHash(body.txHash);
-    const senderAddress = normalizeOptionalAddress(body.senderAddress);
 
-    // Path A: Real on-chain ERC-20 USDC deposit — server independently verifies receipt + Transfer log + 1-time replay lock
+    // Path A: Real on-chain ERC-20 USDC deposit — requires SIWE-bound owner wallet & enforces Transfer.from === ownerWalletAddress (blocks cross-workspace tx front-running!)
     if (txHash) {
+      const boundOwnerWallet = store.getOwnerWalletAddress();
+      if (!boundOwnerWallet || !store.isWalletSiweBound()) {
+        return c.json({ error: 'SIWE_REQUIRED_FOR_ONCHAIN_DEPOSIT' }, 403);
+      }
       const chainId = Number(body.chainId);
       if (!Number.isSafeInteger(chainId) || !(chainId in DEPOSIT_CHAIN_CONFIG)) {
         return c.json({ error: 'UNSUPPORTED_DEPOSIT_CHAIN' }, 400);
       }
-      const verified = await depositTxVerifier({ chainId, txHash, expectedSender: senderAddress });
+      const verified = await depositTxVerifier({
+        chainId,
+        txHash,
+        expectedSender: boundOwnerWallet,
+      });
       if (!verified.verified) {
         return c.json({ error: 'ONCHAIN_DEPOSIT_UNVERIFIED' }, 400);
       }

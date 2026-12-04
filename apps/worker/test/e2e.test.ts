@@ -2332,7 +2332,11 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
         return Boolean(args.expectedScopeHash && args.expectedScopeHash !== `0x${'0'.repeat(64)}`);
       },
       depositTxVerifier: async (args) => {
-        if (args.txHash === validDepositHash && args.chainId === 11155111) {
+        if (
+          args.txHash === validDepositHash &&
+          args.chainId === 11155111 &&
+          args.expectedSender?.toLowerCase() === senderWallet.toLowerCase()
+        ) {
           return { verified: true, amountUsd: 15.25, amountMicros: '15250000', from: senderWallet };
         }
         return { verified: false, amountUsd: 0, amountMicros: '0', from: '' };
@@ -2349,28 +2353,46 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     expect(badDrift.status).toBe(400);
     expect(((await badDrift.json()) as any).error).toBe('INVALID_DRIFT_THRESHOLD');
 
-    // 2a. P0-1 + P1-1: Unverified/forged txHash is REJECTED (400), credits $0, and NEVER spoofs SIWE!
+    // 2a. Finding ①: Unbound (non-SIWE) workspace CANNOT claim any on-chain deposit txHash (403 SIWE_REQUIRED_FOR_ONCHAIN_DEPOSIT)
+    const unboundClaim = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ amountUsd: 15.25, txHash: validDepositHash, chainId: 11155111 }),
+    });
+    expect(unboundClaim.status).toBe(403);
+    expect(((await unboundClaim.json()) as any).error).toBe('SIWE_REQUIRED_FOR_ONCHAIN_DEPOSIT');
+
+    // Attacker workspace SIWE-bound to a DIFFERENT wallet CANNOT front-run/steal victim's deposit txHash!
+    const attacker = await bootstrapOwner(cluster);
+    cluster.getRuntime(attacker.workspaceId)!.workspaceStore.markWalletSiweBound('0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc');
+    const frontRunAttempt = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: attacker.cookie, 'X-Mapae-Owner-Session': attacker.ownerSessionToken },
+      body: JSON.stringify({ amountUsd: 15.25, txHash: validDepositHash, chainId: 11155111 }),
+    });
+    expect(frontRunAttempt.status).toBe(400);
+    expect(((await frontRunAttempt.json()) as any).error).toBe('ONCHAIN_DEPOSIT_UNVERIFIED');
+
+    // Bind legitimate owner via SIWE -> forged txHash rejected (400), verified txHash credits ONLY log-derived $15.25 & locks replay (409)
+    cluster.getRuntime(owner.workspaceId)!.workspaceStore.markWalletSiweBound(senderWallet);
     const beforeWallet = ((await (await cluster.request('/api/v1/workspace', { headers: { Cookie: owner.cookie } })).json()) as any).workspace.wallets.find((w: any) => w.id === 'w-safe-hsk');
     const forgedFund = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
-      body: JSON.stringify({ amountUsd: 99999, txHash: forgedDepositHash, chainId: 11155111, senderAddress: senderWallet }),
+      body: JSON.stringify({ amountUsd: 99999, txHash: forgedDepositHash, chainId: 11155111 }),
     });
     expect(forgedFund.status).toBe(400);
     expect(((await forgedFund.json()) as any).error).toBe('ONCHAIN_DEPOSIT_UNVERIFIED');
 
-    // 2b. P0-1: Verified txHash credits ONLY log-derived $15.25 (ignores client amountUsd=99999), never sets walletSiweBound, and locks 1-time replay (409)!
     const verifiedFund = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
-      body: JSON.stringify({ amountUsd: 99999, txHash: validDepositHash, chainId: 11155111, senderAddress: senderWallet }),
+      body: JSON.stringify({ amountUsd: 99999, txHash: validDepositHash, chainId: 11155111 }),
     });
     expect(verifiedFund.status).toBe(200);
     const fundJson = (await verifiedFund.json()) as any;
     expect(fundJson.verifiedOnchain).toBe(true);
     expect(fundJson.creditedAmountUsd).toBe(15.25);
-    expect(fundJson.workspace.walletSiweBound).toBe(false);
-    expect(fundJson.workspace.ownerWalletAddress).toBeNull();
     const afterWallet = fundJson.workspace.wallets.find((w: any) => w.id === 'w-safe-hsk');
     expect(afterWallet.balanceUsd).toBe(Number((beforeWallet.balanceUsd + 15.25).toFixed(2)));
     expect(afterWallet.verifiedOnchainDepositUsd).toBe(15.25);
@@ -2378,10 +2400,21 @@ describe('Mapae V2 — 24/7 Cloud AI Disposable Pass, CIBA & OAuth 2.1', () => {
     const replayFund = await cluster.request('/api/v1/wallets/w-safe-hsk/fund', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
-      body: JSON.stringify({ amountUsd: 15.25, txHash: validDepositHash, chainId: 11155111, senderAddress: senderWallet }),
+      body: JSON.stringify({ amountUsd: 15.25, txHash: validDepositHash, chainId: 11155111 }),
     });
     expect(replayFund.status).toBe(409);
     expect(((await replayFund.json()) as any).error).toBe('DEPOSIT_TX_ALREADY_USED');
+
+    // Finding ②: Sandbox workspace reset preserves verifiedOnchainDepositUsd ($15.25) so claimed deposits are never lost!
+    const resetRes = await cluster.request('/api/v1/workspace/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-Mapae-Owner-Session': owner.ownerSessionToken },
+      body: JSON.stringify({ mode: 'clean' }),
+    });
+    expect(resetRes.status).toBe(200);
+    const resetWallet = ((await resetRes.json()) as any).workspace.wallets.find((w: any) => w.id === 'w-safe-hsk');
+    expect(resetWallet.verifiedOnchainDepositUsd).toBe(15.25);
+    expect(resetWallet.balanceUsd).toBe(2015.25);
 
     // 2c. Pure ERC-20 receipt verifier decodes Circle USDC Transfer log & rejects wrong receiver
     const { receiptMatchesUsdcDeposit, DEPOSIT_CHAIN_CONFIG } = await import('../src/index.js');
